@@ -454,6 +454,15 @@ def test_voice_clearance_approval_and_policy_cap() -> None:
     assert body["status"] == "approved"
     assert body["campaign"]["discount_pct"] == 20.0
 
+    # Native Kannada script approval ("ಹೌದು, ಮಸಾಲಾ ಬನ್ಸ್‌ಗೆ 20% ವಾಟ್ಸಾಪ್ ಆಫರ್ ಕಳಿಸಿ") must also approve
+    r_kn = client.post(
+        "/api/clearance/voice-approve",
+        json={"transcript": "ಹೌದು, ಮಸಾಲಾ ಬನ್ಸ್‌ಗೆ 20% ವಾಟ್ಸಾಪ್ ಆಫರ್ ಕಳಿಸಿ"},
+    )
+    assert r_kn.status_code == 200
+    assert r_kn.json()["status"] == "approved"
+    assert r_kn.json()["campaign"]["discount_pct"] == 20.0
+
     r_cap = client.post(
         "/api/clearance/voice-approve",
         json={"transcript": "Give 40% discount on masala buns"},

@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     VERTEX_LIVE_MODEL: str = "gemini-3.8-live"
     VERTEX_LIVE_FALLBACK_MODEL: str = "gemini-live-2.5-flash-native-audio"
     VERTEX_FAST_MODEL: str = "gemini-3.5-flash"
+    VERTEX_TTS_MODEL: str = "gemini-3.8-flash-tts"
     VERTEX_FAST_LOCATION: str = "global"
 
     # Data, Storage & Governance

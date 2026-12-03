@@ -1027,10 +1027,40 @@ def parse_whatsapp_reply_intent(reply_text: str) -> dict[str, Any]:
 _CLEARANCE_APPROVAL_CUE_RE = re.compile(
     r"\b("
     r"yes|yeah|yep|ok|okay|okey|approve[ds]?|confirm(?:ed)?|"
-    r"send|sent|haan|han|hanji|bhej\w*|kalisi|kalisu|kaliyali|"
+    r"send|sent|offer|whatsapp|broadcast|haan|han|hanji|bhej\w*|kalisi|kalisu|kaliyali|"
     r"sari|saree|houdu|hodu|maadi|madi|kardo|karo|kar\s*do"
     r")\b",
     re.IGNORECASE,
+)
+# Native Kannada & Hindi Devanagari approval/rejection cues (substring match; \b fails on Indic vowel signs).
+_INDIC_APPROVAL_CUES: tuple[str, ...] = (
+    "ಹೌದು",
+    "ಸರಿ",
+    "ಕಳಿಸಿ",
+    "ಕಳುಹಿಸಿ",
+    "ಮಾಡಿ",
+    "ಓಕೆ",
+    "ಕೊಡಿ",
+    "ವಾಟ್ಸಾಪ್",
+    "ಆಫರ್",
+    "ಸೆಂಡ್",
+    "हाँ",
+    "हां",
+    "भेज",
+    "भेजो",
+    "करो",
+    "ठीक",
+    "व्हाट्सएप",
+    "ऑफर",
+)
+_INDIC_REJECTION_CUES: tuple[str, ...] = (
+    "ಬೇಡ",
+    "ಬೇಡಾ",
+    "ಇಲ್ಲ",
+    "ಕ್ಯಾನ್ಸಲ್",
+    "नहीं",
+    "मत",
+    "कैंसल",
 )
 # Spoken rejection cues: any of these vetoes the approval even if an approval cue is present.
 _CLEARANCE_REJECTION_CUE_RE = re.compile(
@@ -1115,10 +1145,15 @@ def parse_clearance_voice_approval(
             if matched is not None and matched.get("suggested_discount_pct") is not None
             else 20.0
         )
-        approved = bool(
+        has_approval = bool(
             _CLEARANCE_APPROVAL_CUE_RE.search(lower)
-            and not _CLEARANCE_REJECTION_CUE_RE.search(lower)
+            or any(cue in text for cue in _INDIC_APPROVAL_CUES)
         )
+        has_rejection = bool(
+            _CLEARANCE_REJECTION_CUE_RE.search(lower)
+            or any(cue in text for cue in _INDIC_REJECTION_CUES)
+        )
+        approved = has_approval and not has_rejection
         return {
             "approved": approved,
             "discount_pct": _extract_clearance_discount_pct(lower, default_pct),
@@ -1149,13 +1184,18 @@ def parse_clearance_voice_approval(
         )
         prompt = (
             "Parse this Indian retailer's spoken clearance-campaign approval "
-            "(English/Hindi/Kannada or code-switched) into JSON.\n"
+            "(Kannada script, Hindi Devanagari, English, or code-switched) into JSON.\n"
             f"Available clearance recommendations (batch_id | product | sku_id | suggested discount):\n"
             f"{rec_lines}\n"
             f"Retailer said: {text!r}\n\n"
+            "IMPORTANT: Phrases like 'ಕಳಿಸಿ' / 'ಕಳುಹಿಸಿ' / 'ಹೌದು' / 'ಸರಿ' / 'ವಾಟ್ಸಾಪ್ ಆಫರ್ ಕಳಿಸಿ' / "
+            "'हाँ भेज दो' / 'send WhatsApp offer' mean approved=true. Only set approved=false if they "
+            "explicitly refuse ('ಬೇಡ' / 'ಇಲ್ಲ' / 'no' / 'cancel') or say something unrelated.\n"
+            "Match Kannada/Hindi product names to the right batch_id (e.g. 'ಮಸಾಲಾ ಬನ್ಸ್'/'ಬನ್' -> masala buns, "
+            "'ಕುಕೀಸ್'/'ಬಿಸ್ಕೆಟ್' -> cookies, 'ಉದ್ದಿನ ಬೇಳೆ' -> urad dal, 'ರಾಗಿ'/'ಸೆರಿಯಲ್' -> ragi cereal).\n"
             "Return ONLY valid JSON with keys: "
-            "approved (bool: did they clearly approve sending the clearance WhatsApp offers now?), "
-            "discount_pct (number: the explicit discount percentage they asked for, else null), "
+            "approved (bool), "
+            "discount_pct (number: explicit discount % asked for, else null), "
             "batch_id (exact batch_id from the list they refer to, else null)."
         )
         resp = client.models.generate_content(
@@ -1220,7 +1260,7 @@ def _pcm24k_to_wav(pcm_bytes: bytes) -> bytes:
 
 
 async def synthesize_human_speech(text: str) -> bytes | None:
-    """Synthesize warm human-like speech using Gemini 3.8 Live native audio TTS."""
+    """Synthesize natural multilingual speech (Kannada/Hindi/English) via Gemini 3.8 Flash TTS."""
     cleaned = (text or "").strip()
     if not cleaned:
         return None
@@ -1233,43 +1273,30 @@ async def synthesize_human_speech(text: str) -> bytes | None:
         client = genai.Client(
             vertexai=True,
             project=settings.GOOGLE_CLOUD_PROJECT,
-            location=settings.GOOGLE_CLOUD_LOCATION,
+            location=settings.VERTEX_FAST_LOCATION,
         )
-        cfg = types.LiveConnectConfig(
-            response_modalities=[types.Modality.AUDIO],
-            system_instruction=types.Content(
-                parts=[
-                    types.Part(
-                        text=(
-                            "You are DukaanVaani, a warm, natural-sounding Indian retail assistant. "
-                            "Speak ONLY the exact sentence provided by the user naturally, warmly, "
-                            "and concisely in the exact language of the text. Do not add extra words."
-                        )
+        resp = await asyncio.to_thread(
+            client.models.generate_content,
+            model=settings.VERTEX_TTS_MODEL,
+            contents=cleaned,
+            config=types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=types.SpeechConfig(
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Kore")
                     )
-                ]
+                ),
             ),
         )
-        pcm_chunks = bytearray()
-        async with client.aio.live.connect(
-            model=settings.VERTEX_LIVE_MODEL, config=cfg
-        ) as session:
-            await session.send_client_content(
-                turns=types.Content(
-                    role="user",
-                    parts=[types.Part(text=f"Speak aloud naturally: {cleaned}")],
-                ),
-                turn_complete=True,
-            )
-            async for msg in session.receive():
-                sc = msg.server_content
-                if sc and sc.model_turn:
-                    for part in sc.model_turn.parts:
-                        if part.inline_data and part.inline_data.data:
-                            pcm_chunks.extend(part.inline_data.data)
-                if sc and sc.turn_complete:
-                    break
-        if len(pcm_chunks) > 0:
-            return _pcm24k_to_wav(bytes(pcm_chunks))
+        candidates = getattr(resp, "candidates", None) or []
+        if candidates and candidates[0].content and candidates[0].content.parts:
+            for part in candidates[0].content.parts:
+                inline = getattr(part, "inline_data", None)
+                if inline and inline.data:
+                    mime = (inline.mime_type or "").lower()
+                    if "wav" in mime:
+                        return bytes(inline.data)
+                    return _pcm24k_to_wav(bytes(inline.data))
     except Exception:
         pass
     return None

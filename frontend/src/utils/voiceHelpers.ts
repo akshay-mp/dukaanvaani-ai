@@ -37,13 +37,21 @@ export async function playHumanVoice(text: string): Promise<void> {
         currentAudioUrl = url;
         const audio = new Audio(url);
         currentAudio = audio;
-        audio.onended = () => {
-          if (currentAudioUrl === url) {
-            URL.revokeObjectURL(url);
-            currentAudioUrl = null;
-          }
-        };
-        await audio.play();
+        await new Promise<void>((resolve) => {
+          const cleanup = () => {
+            if (currentAudioUrl === url) {
+              URL.revokeObjectURL(url);
+              currentAudioUrl = null;
+            }
+            if (currentAudio === audio) {
+              currentAudio = null;
+            }
+            resolve();
+          };
+          audio.onended = cleanup;
+          audio.onerror = cleanup;
+          audio.play().catch(cleanup);
+        });
         return;
       }
     }
