@@ -39,6 +39,8 @@ from app.tools.billing_tools import (
     InsufficientStockError,
     ProductNotInCatalogError,
     apply_cart_discount,
+    build_copilot_cart_hint,
+    build_stock_alert_event,
     finalize_bill_and_send_whatsapp,
     get_cart,
     remove_cart_item,
@@ -509,6 +511,7 @@ async def add_or_update_cart_item(req: CartItemRequest) -> dict[str, Any]:
             agent_name="CounterListenerAgent",
         )
         await hub.broadcast({"type": "cart_updated", "cart": cart})
+        await hub.broadcast(build_copilot_cart_hint(cart, prefix="Final bill"))
         return cart
     except ProductNotInCatalogError as exc:
         await hub.broadcast(
@@ -519,8 +522,18 @@ async def add_or_update_cart_item(req: CartItemRequest) -> dict[str, Any]:
                 "suggestions": [s["name"] for s in exc.suggestions[:4]],
             }
         )
+        await hub.broadcast(
+            {
+                "type": "copilot_hint",
+                "kind": "catalog",
+                "text": f"Not in saved catalog: '{exc.query}'.",
+            }
+        )
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except InsufficientStockError as exc:
+        alert = build_stock_alert_event(exc)
+        await hub.broadcast(alert)
+        await hub.broadcast({"type": "copilot_hint", "kind": "stock", "text": alert["message"]})
         await hub.broadcast({"type": "policy_blocked", "reason": str(exc)})
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PolicyViolationError as exc:
@@ -532,6 +545,7 @@ async def add_or_update_cart_item(req: CartItemRequest) -> dict[str, Any]:
 async def delete_cart_item(sku_id: str, session_id: str = "default") -> dict[str, Any]:
     cart = remove_cart_item(sku_id, session_id=session_id, agent_name="RetailerUI")
     await hub.broadcast({"type": "cart_updated", "cart": cart})
+    await hub.broadcast(build_copilot_cart_hint(cart, prefix="Final bill"))
     return cart
 
 
@@ -546,6 +560,7 @@ async def discount_cart(req: CartDiscountRequest) -> dict[str, Any]:
             agent_name="RetailerUI",
         )
         await hub.broadcast({"type": "cart_updated", "cart": cart})
+        await hub.broadcast(build_copilot_cart_hint(cart, prefix="Negotiated bill"))
         return cart
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -592,6 +607,28 @@ async def finalize_bill(req: FinalizeBillRequest) -> dict[str, Any]:
         await hub.broadcast({"type": "inventory_updated"})
         await hub.broadcast({"type": "expiry_alert", "alerts": get_expiring_batches()})
         await hub.broadcast({"type": "recommendations_updated", "recommendations": get_stock_recommendations(limit=8)})
+        # Notify retailer immediately if any billed item just ran out of stock or hit low stock.
+        for ded in res.get("inventory_deductions") or []:
+            rem = int(ded.get("remaining_total", 0))
+            if rem <= 0:
+                await hub.broadcast(
+                    {
+                        "type": "stock_alert",
+                        "severity": "out_of_stock",
+                        "sku_id": ded["sku_id"],
+                        "name": ded["sku_id"],
+                        "requested_qty": int(ded.get("deducted", 0)),
+                        "available_stock": 0,
+                        "message": f"{ded['sku_id']} is now OUT OF STOCK (0 left after bill #{res['order']['bill_code']}).",
+                    }
+                )
+        await hub.broadcast(
+            {
+                "type": "copilot_hint",
+                "kind": "bill",
+                "text": f"Bill #{res['order']['bill_code']} verified (₹{res['order']['total_amount']:.0f}) • Stock deducted.",
+            }
+        )
         return res
     except ProductNotInCatalogError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

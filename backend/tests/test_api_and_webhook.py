@@ -495,3 +495,40 @@ def test_whatsapp_voice_note_upload_and_idempotency() -> None:
     assert second_body["inventory"]["deducted"] == 0
     assert second_body["reservation"]["inventory"]["deducted"] == 0
     assert second_body["reservation"]["inventory"]["remaining_total"] == 16
+
+
+def test_out_of_stock_and_max_discount_copilot_metrics() -> None:
+    client = _client()
+
+    # 1. Add Basmati Rice (MRP ₹140) -> max 25% discount is ₹35, safe floor ₹105
+    r_add = client.post(
+        "/api/cart/items",
+        json={"sku_id_or_name": "sku_basmati_rice", "qty": 1, "agreed_price": 140, "session_id": "oos1"},
+    )
+    assert r_add.status_code == 200
+    cart = r_add.json()
+    assert cart["max_discount_pct"] == 25
+    assert cart["max_discount_amount"] == 35.0
+    assert cart["remaining_discount_headroom"] == 35.0
+    assert cart["min_allowed_total"] == 105.0
+
+    # 2. Apply ₹15 negotiated discount -> remaining headroom drops to ₹20
+    r_disc = client.post(
+        "/api/cart/discount",
+        json={"session_id": "oos1", "discount_amount": 15},
+    )
+    assert r_disc.status_code == 200
+    assert r_disc.json()["remaining_discount_headroom"] == 20.0
+
+    # 3. Set stock of Nandini Curd to 0 -> adding it must fail with HTTP 400 out-of-stock message
+    r_zero = client.post(
+        "/api/inventory/stock",
+        json={"sku_id_or_name": "sku_nandini_curd", "new_quantity": 0},
+    )
+    assert r_zero.status_code == 200
+    r_oos = client.post(
+        "/api/cart/items",
+        json={"sku_id_or_name": "sku_nandini_curd", "qty": 1, "agreed_price": 28, "session_id": "oos1"},
+    )
+    assert r_oos.status_code == 400
+    assert "only 0 in stock" in r_oos.json()["detail"]

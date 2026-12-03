@@ -7,6 +7,7 @@ import urllib.parse
 import uuid
 from typing import Any
 
+from app.config import get_settings
 from app.db.firestore_client import DatabaseClient, get_db, utc_now_iso
 from app.guardrails.policy_gateway import PolicyGateway
 from app.integrations.whatsapp import WhatsAppClient
@@ -78,6 +79,10 @@ def get_cart(session_id: str = "default", db: DatabaseClient | None = None) -> d
     item_discount = round(max(0.0, mrp_subtotal - items_subtotal), 2)
     discount_amount = round(item_discount + negotiated_discount, 2)
     total = round(max(0.0, items_subtotal - negotiated_discount), 2)
+    max_discount_pct = int(get_settings().MAX_CLEARANCE_DISCOUNT_PCT)
+    max_discount_amount = round(mrp_subtotal * (max_discount_pct / 100.0), 2)
+    remaining_discount_headroom = round(max(0.0, max_discount_amount - discount_amount), 2)
+    min_allowed_total = round(max(0.0, mrp_subtotal - max_discount_amount), 2)
     return {
         "session_id": session_id,
         "items": enriched,
@@ -86,7 +91,60 @@ def get_cart(session_id: str = "default", db: DatabaseClient | None = None) -> d
         "negotiated_discount_amount": negotiated_discount,
         "discount_amount": discount_amount,
         "total_amount": total,
+        "max_discount_pct": max_discount_pct,
+        "max_discount_amount": max_discount_amount,
+        "remaining_discount_headroom": remaining_discount_headroom,
+        "min_allowed_total": min_allowed_total,
         "verified": verified,
+    }
+
+
+def build_stock_alert_event(exc: InsufficientStockError) -> dict[str, Any]:
+    """Build a structured retailer-screen stock alert for out-of-stock or low-stock requests."""
+    is_oos = exc.available_stock <= 0
+    return {
+        "type": "stock_alert",
+        "severity": "out_of_stock" if is_oos else "low_stock",
+        "sku_id": exc.sku_id,
+        "name": exc.name,
+        "requested_qty": exc.requested_qty,
+        "available_stock": exc.available_stock,
+        "message": (
+            f"{exc.name} is OUT OF STOCK (0 left)."
+            if is_oos
+            else f"Low stock for {exc.name}: customer asked for {exc.requested_qty}, only {exc.available_stock} left."
+        ),
+    }
+
+
+def build_copilot_cart_hint(cart: dict[str, Any], prefix: str = "Final bill") -> dict[str, Any]:
+    """Build a concise retailer-only live co-pilot cue summarizing final bill, stock, and max discount."""
+    items = cart.get("items") or []
+    if not items:
+        return {
+            "type": "copilot_hint",
+            "kind": "bill",
+            "text": "Cart is empty. Ready for next counter conversation.",
+        }
+    total = float(cart.get("total_amount", 0.0))
+    max_pct = int(cart.get("max_discount_pct", 25))
+    headroom = float(cart.get("remaining_discount_headroom", 0.0))
+    floor_total = float(cart.get("min_allowed_total", total))
+    low_items = [
+        f"{i['name']} ({max(0, int(i.get('available_stock', 0)) - int(i.get('qty', 0)))} left after bill)"
+        for i in items
+        if int(i.get("available_stock", 0)) - int(i.get("qty", 0)) <= 3
+    ]
+    disc_note = (
+        f"Max extra discount: ₹{headroom:.0f} (floor ₹{floor_total:.0f}, {max_pct}% cap)"
+        if headroom > 0
+        else f"{max_pct}% discount cap reached — hold at ₹{total:.0f}"
+    )
+    stock_note = f" • Low stock: {', '.join(low_items[:2])}" if low_items else ""
+    return {
+        "type": "copilot_hint",
+        "kind": "discount" if headroom <= 0 else "bill",
+        "text": f"{prefix}: ₹{total:.0f} • {disc_note}{stock_note}",
     }
 
 

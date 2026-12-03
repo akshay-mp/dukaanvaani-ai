@@ -1,23 +1,30 @@
 import {
+  AlertTriangle,
+  Bot,
   CheckCircle2,
   Copy,
   ExternalLink,
   Mic,
   MicOff,
   PackageCheck,
+  PackageX,
   Plus,
   Receipt,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import type {
   CartItem,
   CartState,
   CatalogItem,
+  CopilotMessage,
   GeneratedBill,
+  StockAlert,
   StockRecommendation,
   TranscriptLine,
 } from "../types";
@@ -29,6 +36,9 @@ interface CounterPanelProps {
   wsStatus: string;
   remainingSeconds: number;
   transcripts: TranscriptLine[];
+  stockAlert: StockAlert | null;
+  onDismissStockAlert: () => void;
+  copilotMessages: CopilotMessage[];
   cart: CartState;
   catalog: CatalogItem[];
   recommendations: StockRecommendation[];
@@ -61,6 +71,9 @@ export function CounterPanel({
   wsStatus,
   remainingSeconds,
   transcripts,
+  stockAlert,
+  onDismissStockAlert,
+  copilotMessages,
   cart,
   catalog,
   recommendations,
@@ -101,6 +114,17 @@ export function CounterPanel({
   const secs = String(remainingSeconds % 60).padStart(2, "0");
 
   const inStockCatalog = catalog.filter((c) => c.available_stock > 0);
+  const outOfStockCatalog = catalog.filter((c) => c.available_stock <= 0);
+  const maxDiscountPct = cart.max_discount_pct ?? 25;
+  const maxDiscountAmount =
+    cart.max_discount_amount ??
+    Math.round(((cart.mrp_subtotal ?? cart.total_amount) * maxDiscountPct) / 100);
+  const remainingHeadroom =
+    cart.remaining_discount_headroom ??
+    Math.max(0, maxDiscountAmount - (cart.discount_amount ?? 0));
+  const minAllowedTotal =
+    cart.min_allowed_total ??
+    Math.max(0, (cart.mrp_subtotal ?? cart.total_amount) - maxDiscountAmount);
 
   const handleQuickAddSaved = async () => {
     const sku = selectedSku || inStockCatalog[0]?.sku_id;
@@ -497,35 +521,152 @@ export function CounterPanel({
             </div>
           ) : (
             <>
-              {/* Live Counter Display for Retailer to State Total */}
-              <div className="rounded-xl border border-emerald-500/35 bg-gradient-to-r from-slate-950 via-slate-900 to-emerald-950/30 px-4 py-3 flex items-center justify-between gap-3">
-                <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Counter Display
-                  </span>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-400">
-                    <span>
-                      Subtotal:{" "}
-                      <strong className="text-slate-200">
-                        ₹{(cart.mrp_subtotal ?? cart.total_amount).toFixed(0)}
-                      </strong>
-                    </span>
-                    {(cart.discount_amount ?? 0) > 0 && (
-                      <span className="text-amber-300 font-semibold">
-                        Negotiated Discount: -₹{(cart.discount_amount ?? 0).toFixed(0)}
-                      </span>
+              {/* Out-of-Stock / Low-Stock Live Alert Banner (Retailer Screen) */}
+              {stockAlert && (
+                <div
+                  className={`flex items-start justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                    stockAlert.severity === "out_of_stock"
+                      ? "border-rose-500/50 bg-rose-500/15 text-rose-100"
+                      : "border-amber-500/50 bg-amber-500/15 text-amber-100"
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {stockAlert.severity === "out_of_stock" ? (
+                      <PackageX className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
                     )}
+                    <div>
+                      <span className="font-bold uppercase tracking-wide text-[10px] block">
+                        {stockAlert.severity === "out_of_stock"
+                          ? "Out of Stock Alert"
+                          : "Low Stock Alert"}
+                      </span>
+                      <p className="leading-snug">{stockAlert.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onDismissStockAlert}
+                    aria-label="Dismiss stock alert"
+                    className="shrink-0 rounded p-1 hover:bg-black/20"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Currently Out-of-Stock SKUs in Store Catalog */}
+              {outOfStockCatalog.length > 0 && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 font-bold text-rose-300">
+                      <PackageX className="h-3.5 w-3.5" />
+                      Out of Stock ({outOfStockCatalog.length}):
+                    </span>
+                    {outOfStockCatalog.slice(0, 5).map((item) => (
+                      <span
+                        key={item.sku_id}
+                        className="rounded-md border border-rose-500/30 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-200"
+                      >
+                        {item.name}
+                      </span>
+                    ))}
                   </div>
                 </div>
-                <div className="text-right">
-                  <span className="text-[10px] text-emerald-300/80 block">
-                    State to Customer
-                  </span>
-                  <span className="text-2xl font-extrabold tracking-tight text-emerald-300">
-                    ₹{cart.total_amount.toFixed(0)}
-                  </span>
+              )}
+
+              {/* Live Counter Display for Retailer: Final Bill + Max Safe Discount */}
+              <div className="rounded-xl border border-emerald-500/35 bg-gradient-to-r from-slate-950 via-slate-900 to-emerald-950/30 px-4 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Counter Display
+                    </span>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                      <span>
+                        Subtotal:{" "}
+                        <strong className="text-slate-200">
+                          ₹{(cart.mrp_subtotal ?? cart.total_amount).toFixed(0)}
+                        </strong>
+                      </span>
+                      {(cart.discount_amount ?? 0) > 0 && (
+                        <span className="text-amber-300 font-semibold">
+                          Negotiated Discount: -₹{(cart.discount_amount ?? 0).toFixed(0)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-emerald-300/80 block">
+                      Final Bill
+                    </span>
+                    <span className="text-2xl font-extrabold tracking-tight text-emerald-300">
+                      ₹{cart.total_amount.toFixed(0)}
+                    </span>
+                  </div>
                 </div>
+
+                {cart.items.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 text-sky-300">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                      Max Discount ({maxDiscountPct}% cap):{" "}
+                      <strong className="text-white">₹{maxDiscountAmount.toFixed(0)}</strong>
+                      <span className="text-slate-400">•</span>
+                      Safe Floor:{" "}
+                      <strong className="text-emerald-300">₹{minAllowedTotal.toFixed(0)}</strong>
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        remainingHeadroom > 0
+                          ? "bg-sky-500/15 text-sky-300"
+                          : "bg-amber-500/20 text-amber-300"
+                      }`}
+                    >
+                      {remainingHeadroom > 0
+                        ? `₹${remainingHeadroom.toFixed(0)} headroom left`
+                        : "25% cap reached"}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {/* Live Agent Co-Pilot Messages (Retailer Only) */}
+              {copilotMessages.length > 0 && (
+                <div className="rounded-xl border border-sky-500/25 bg-sky-950/20 px-3 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bot className="h-3.5 w-3.5" />
+                      Live Agent Co-Pilot (Retailer Screen)
+                    </span>
+                    <span className="text-slate-500 font-normal">Silent to customer</span>
+                  </div>
+                  <div className="space-y-1 max-h-20 overflow-y-auto pr-1">
+                    {copilotMessages.slice(0, 3).map((msg) => (
+                      <div
+                        key={msg.id}
+                        className="flex items-start justify-between gap-2 text-[11px] leading-snug"
+                      >
+                        <span
+                          className={
+                            msg.kind === "stock"
+                              ? "text-rose-200 font-medium"
+                              : msg.kind === "discount"
+                              ? "text-amber-200"
+                              : "text-slate-200"
+                          }
+                        >
+                          • {msg.text}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-slate-500">
+                          {msg.timestamp}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Matched Cart Items */}
               <div className="space-y-2 flex-1">

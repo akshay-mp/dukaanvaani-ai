@@ -28,6 +28,8 @@ from app.tools.billing_tools import (
     InsufficientStockError,
     ProductNotInCatalogError,
     apply_cart_discount,
+    build_copilot_cart_hint,
+    build_stock_alert_event,
     finalize_bill_and_send_whatsapp,
     get_cart,
     remove_cart_item,
@@ -142,6 +144,7 @@ def build_orchestrator_agent(
                 agent_name="CounterListenerAgent",
             )
             emit_sync({"type": "cart_updated", "cart": cart})
+            emit_sync(build_copilot_cart_hint(cart, prefix="Cart updated"))
             matched_item = next(
                 (i for i in cart.get("items", []) if i.get("sku_id") == sku_id_or_name or sku_id_or_name.lower() in i.get("name", "").lower()),
                 None,
@@ -165,6 +168,13 @@ def build_orchestrator_agent(
                     "suggestions": [s["name"] for s in exc.suggestions[:4]],
                 }
             )
+            emit_sync(
+                {
+                    "type": "copilot_hint",
+                    "kind": "catalog",
+                    "text": f"Not in saved catalog: '{exc.query}'.",
+                }
+            )
             return {
                 "error": str(exc),
                 "not_found": True,
@@ -174,8 +184,16 @@ def build_orchestrator_agent(
                 ],
             }
         except InsufficientStockError as exc:
+            alert = build_stock_alert_event(exc)
+            emit_sync(alert)
+            emit_sync({"type": "copilot_hint", "kind": "stock", "text": alert["message"]})
             emit_sync({"type": "policy_blocked", "reason": str(exc)})
-            return {"error": str(exc), "insufficient_stock": True, "available_stock": exc.available_stock}
+            return {
+                "error": str(exc),
+                "insufficient_stock": True,
+                "out_of_stock": exc.available_stock <= 0,
+                "available_stock": exc.available_stock,
+            }
         except PolicyViolationError as exc:
             emit_sync({"type": "policy_blocked", "reason": str(exc)})
             return {"error": str(exc), "policy_status": "BLOCKED"}
@@ -205,6 +223,7 @@ def build_orchestrator_agent(
                 agent_name="CounterListenerAgent",
             )
             emit_sync({"type": "cart_updated", "cart": cart})
+            emit_sync(build_copilot_cart_hint(cart, prefix="Negotiated bill"))
             emit_sync(
                 {
                     "type": "transcript_delta",

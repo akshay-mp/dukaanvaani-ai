@@ -30,7 +30,28 @@ export interface CartState {
   negotiated_discount_amount?: number;
   discount_amount?: number;
   total_amount: number;
+  max_discount_pct?: number;
+  max_discount_amount?: number;
+  remaining_discount_headroom?: number;
+  min_allowed_total?: number;
   verified?: boolean;
+}
+
+export interface StockAlert {
+  severity: "out_of_stock" | "low_stock";
+  sku_id: string;
+  name: string;
+  requested_qty: number;
+  available_stock: number;
+  message: string;
+  timestamp: string;
+}
+
+export interface CopilotMessage {
+  id: string;
+  kind: "bill" | "discount" | "stock" | "catalog";
+  text: string;
+  timestamp: string;
 }
 
 export interface GeneratedBill {

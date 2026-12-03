@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CartState, TranscriptLine } from "../types";
+import type { CartState, CopilotMessage, StockAlert, TranscriptLine } from "../types";
 
 interface UseLiveAudioOptions {
   sessionId?: string;
@@ -50,6 +50,8 @@ export function useLiveAudio({
   const [remainingSeconds, setRemainingSeconds] = useState<number>(300);
   const [transcripts, setTranscripts] = useState<TranscriptLine[]>([]);
   const [policyAlert, setPolicyAlert] = useState<string | null>(null);
+  const [stockAlert, setStockAlert] = useState<StockAlert | null>(null);
+  const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
 
   const liveWsRef = useRef<WebSocket | null>(null);
   const eventsWsRef = useRef<WebSocket | null>(null);
@@ -137,6 +139,27 @@ export function useLiveAudio({
     []
   );
 
+  const pushCopilotMessage = useCallback(
+    (kind: CopilotMessage["kind"], text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      setCopilotMessages((prev) => {
+        const last = prev[0];
+        if (last && last.kind === kind && last.text === clean) return prev;
+        return [
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            kind,
+            text: clean,
+            timestamp: new Date().toLocaleTimeString(),
+          },
+          ...prev.slice(0, 7),
+        ];
+      });
+    },
+    []
+  );
+
   // Passive background event bus (/ws/events) for REST + webhook real-time updates
   useEffect(() => {
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
@@ -154,6 +177,19 @@ export function useLiveAudio({
             data.text,
             Boolean(data.is_partial)
           );
+        } else if (data.type === "stock_alert" && typeof data.message === "string") {
+          setStockAlert({
+            severity: data.severity === "out_of_stock" ? "out_of_stock" : "low_stock",
+            sku_id: String(data.sku_id || ""),
+            name: String(data.name || ""),
+            requested_qty: Number(data.requested_qty ?? 0),
+            available_stock: Number(data.available_stock ?? 0),
+            message: data.message,
+            timestamp: new Date().toLocaleTimeString(),
+          });
+        } else if (data.type === "copilot_hint" && typeof data.text === "string") {
+          const kind = (data.kind as CopilotMessage["kind"]) || "bill";
+          pushCopilotMessage(kind, data.text);
         } else if (data.type === "policy_blocked" && data.reason) {
           setPolicyAlert(String(data.reason));
         }
@@ -166,7 +202,7 @@ export function useLiveAudio({
     return () => {
       ws.close();
     };
-  }, [appendTranscript]);
+  }, [appendTranscript, pushCopilotMessage]);
 
   // Countdown timer when mic is live (5-min credit-saver circuit breaker)
   useEffect(() => {
@@ -358,6 +394,10 @@ export function useLiveAudio({
     transcripts,
     policyAlert,
     setPolicyAlert,
+    stockAlert,
+    setStockAlert,
+    copilotMessages,
+    pushCopilotMessage,
     appendTranscript,
     startMic,
     stopMic,

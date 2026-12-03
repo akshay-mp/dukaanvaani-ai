@@ -658,6 +658,9 @@ export default function App() {
               wsStatus={live.wsStatus}
               remainingSeconds={live.remainingSeconds}
               transcripts={live.transcripts}
+              stockAlert={live.stockAlert}
+              onDismissStockAlert={() => live.setStockAlert(null)}
+              copilotMessages={live.copilotMessages}
               cart={cart}
               catalog={catalog}
               recommendations={recommendations}
