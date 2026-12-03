@@ -368,8 +368,9 @@ export function useLiveAudio({
           } else if (msg.type === "policy_blocked" && typeof msg.reason === "string") {
             setPolicyAlert(msg.reason);
           } else if (msg.type === "catalog_miss" && typeof msg.reason === "string") {
-            setPolicyAlert(msg.reason);
-            appendTranscript("system", msg.reason);
+            const query = typeof msg.query === "string" && msg.query ? msg.query : "Item";
+            setPolicyAlert(`'${query}' is not in saved store catalog.`);
+            appendTranscript("system", `Not in catalog → ${query}`);
           }
           onEventRef.current?.(msg);
         } catch {
