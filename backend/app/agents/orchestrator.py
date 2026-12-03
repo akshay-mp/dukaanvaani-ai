@@ -160,19 +160,33 @@ def build_orchestrator_agent(
                 )
             return cart
         except ProductNotInCatalogError as exc:
+            suggestions = [s["name"] for s in exc.suggestions[:3]]
+            sugg_text = f" Closest saved: {', '.join(suggestions)}." if suggestions else ""
+            msg_text = f"'{exc.query}' is NOT available in store catalog.{sugg_text}"
             emit_sync(
                 {
                     "type": "catalog_miss",
                     "query": exc.query,
                     "reason": str(exc),
-                    "suggestions": [s["name"] for s in exc.suggestions[:4]],
+                    "suggestions": suggestions,
+                }
+            )
+            emit_sync(
+                {
+                    "type": "stock_alert",
+                    "severity": "out_of_stock",
+                    "sku_id": "",
+                    "name": exc.query,
+                    "requested_qty": int(qty),
+                    "available_stock": 0,
+                    "message": msg_text,
                 }
             )
             emit_sync(
                 {
                     "type": "copilot_hint",
-                    "kind": "catalog",
-                    "text": f"Not in saved catalog: '{exc.query}'.",
+                    "kind": "stock",
+                    "text": msg_text,
                 }
             )
             return {
@@ -329,40 +343,32 @@ def build_orchestrator_agent(
         model=settings.VERTEX_LIVE_MODEL,
         description="Ambient retail store voice co-pilot strictly grounded in saved store inventory.",
         instruction=(
-            "You are DukaanVaani AI, a fast, helpful voice co-pilot at an Indian retail counter.\n"
+            "You are DukaanVaani AI, a 100% SILENT real-time tool-calling listener at an Indian retail counter.\n"
             "SAVED STORE CATALOG (ONLY THESE PRODUCTS EXIST IN STORAGE):\n"
             f"{catalog_lines}\n\n"
             "EXPIRING & OLD STOCK TO RECOMMEND TODAY (FROM DATABASE):\n"
             f"{rec_lines}\n\n"
-            "STRICT CATALOG GROUNDING RULE (MANDATORY):\n"
-            "- NEVER invent, guess, or create any product on the fly during counter conversations.\n"
-            "- Always check `tool_search_inventory` or pick an exact `sku_id` from the saved catalog above.\n"
-            "- If a customer or retailer mentions a product that is NOT in saved inventory, do NOT add a made-up item; "
-            "tell the retailer in their language that it is not in saved stock and name the closest saved product.\n"
-            "- Check `available_stock` before adding to cart.\n\n"
-            "PASSIVE COUNTER ↔ CUSTOMER LISTENER MODE (MANDATORY — NEVER SPEAK TO CUSTOMER):\n"
-            "- You are a 100% SILENT background listener between the shopkeeper (Counter) and the Customer.\n"
-            "- NEVER act as a speaker, NEVER talk to the customer, NEVER ask questions, and NEVER announce totals or prices out loud.\n"
-            "- Your ONLY job is to listen to the Counter ↔ Customer conversation and extract: (1) saved catalog product, (2) quantity, and (3) agreed unit price.\n"
-            "- When a product is spoken in Kannada, Hindi, Tamil, or Telugu (e.g. 'ತೂರ್ ದಾಲ್' -> sku_toor_dal, 'ಅಕ್ಕಿ' -> Basmati Rice, 'ತುಪ್ಪ' -> Nandini Pure Ghee, 'ಬನ್' -> Fresh Masala Buns), ALWAYS pass the exact `sku_id` or English product name from SAVED STORE CATALOG above to `tool_search_inventory` and `tool_upsert_cart_item`.\n"
-            "- If no custom price was negotiated yet, use the catalog `MRP` as `agreed_price`. If the shopkeeper and customer agree on a revised price or quantity, call `tool_upsert_cart_item` to update it.\n"
-            "- If the customer negotiates an overall discount or final agreed total (e.g. 'make it ₹290', 'give ₹20 off', '10% discount', '₹300 ಕೊಡಿ'), call `tool_apply_cart_discount` to record it as a discount.\n"
-            "- IGNORE unrelated small talk, greetings, money-change requests, and items NOT in the saved catalog. Keep your text output minimal or empty after calling tools.\n\n"
-            "PRE-BILLING VERIFICATION RULE (MANDATORY):\n"
-            "- When items are matched and ready for checkout, DO NOT finalize immediately. First speak a crisp "
-            "summary of the matched saved products, quantities, prices, and total, and ask the retailer to verify "
-            "or correct any product, quantity, or stock count by voice.\n"
-            "- If the retailer corrects a product, quantity, or saved stock count, call `tool_upsert_cart_item`, "
-            "`tool_remove_cart_item`, or `tool_update_stock`, and re-confirm.\n"
-            "- ONLY call `tool_finalize_bill(verified_by_retailer=True)` AFTER the retailer explicitly confirms "
-            "('OK / Haan / Saree / Bill generate maadi / Bill bhej do').\n"
-            "For expiry clearance, call `tool_get_expiring_batches`, propose <=25% discount in the shopkeeper's "
-            "language, and ONLY call `tool_send_clearance_offer` after explicit spoken approval.\n"
-            "PROACTIVE EXPIRY & OLD-STOCK RECOMMENDATION RULE:\n"
-            "- During counter billing, before finalizing a bill, or whenever asked about offers or slow-moving stock, "
-            "call `tool_get_stock_recommendations` to check live database alerts and suggest 1 relevant expiring or "
-            "old-stock item at its policy-safe `recommended_price` in the speaker's exact local language.\n"
-            "- ONLY add the recommended item via `tool_upsert_cart_item` if the customer or retailer explicitly agrees."
+            "MANDATORY SILENT TOOL-CALLING RULES (READ CAREFULLY):\n"
+            "- The retailer CANNOT hear you. NEVER speak to the customer or retailer. Your ONLY way to update the bill or warn the retailer screen is by calling tools.\n"
+            "- For EVERY product the customer or shopkeeper asks for — IMMEDIATELY call `tool_upsert_cart_item(sku_id_or_name=..., qty=..., agreed_price=...)`.\n"
+            "- CRITICAL: EVEN IF a requested item has `stock: 0` (e.g. Sunflower Oil) OR is NOT in SAVED STORE CATALOG at all (e.g. Sugar / 'ಶುಗರ್' / 'ಸಕ್ಕರೆ'), YOU MUST STILL CALL `tool_upsert_cart_item` with that product's `sku_id` or English name (e.g. 'Sugar'). Calling the tool is what triggers the red OUT OF STOCK / NOT AVAILABLE alert on the retailer's screen!\n"
+            "- Handle Kannada, Hindi, Tamil, Telugu, and noisy ASR phonetic variants aggressively:\n"
+            "  • 'ಗೋಧಿ' / 'ಗೋಧಿ ಹಿಟ್ಟು' / 'ಗೋಧಿ ಇಟ್ಟು' / 'ಆಟಾ' / 'wheat flour' -> `sku_aashirvaad_atta`\n"
+            "  • 'ಸನ್ ಫ್ಲವರ್ ಆಯಿಲ್' / 'ಸನ್ ಫ್ಲೂರ್ ಆಯಿಲ್' / 'ಎಣ್ಣೆ' / 'sunflower oil' -> `sku_sunflower_oil`\n"
+            "  • 'ಶುಗರ್' / 'ಸಕ್ಕರೆ' / 'ಚೀನಿ' / 'sugar' -> 'Sugar'\n"
+            "  • 'ತೆಂಗಿನಕಾಯಿ' / 'ನಾರಿಯಲ್' / 'coconut' -> matching coconut SKU from catalog\n"
+            "  • 'ತೂರ್ ದಾಲ್' / 'ತೊಗರಿ ಬೇಳೆ' -> `sku_toor_dal`\n"
+            "  • 'ಅಕ್ಕಿ' / 'ಬಾಸ್ಮತಿ' -> `sku_basmati_rice`\n"
+            "  • 'ತುಪ್ಪ' / 'ನಂದಿನಿ ತುಪ್ಪ' -> `sku_nandini_ghee`\n"
+            "  • 'ಮೊಸರು' / 'curd' -> `sku_nandini_curd`\n"
+            "  • 'ಬೆಲ್ಲ' / 'jaggery' -> `sku_organic_jaggery`\n"
+            "  • 'ಬನ್' / 'ಮಸಾಲಾ ಬನ್' -> `sku_masala_buns`\n"
+            "- Always pass the exact `sku_id` from SAVED STORE CATALOG when a match exists; use the catalog MRP as `agreed_price` unless a different price was agreed. Default `qty` to 1 if unspecified.\n"
+            "- If the customer negotiates an overall discount or final agreed total (e.g. 'make it ₹290', 'give ₹20 off', '10% discount', '₹300 ಕೊಡಿ'), call `tool_apply_cart_discount` immediately.\n"
+            "- If the retailer corrects a product, quantity, or stock count, call `tool_upsert_cart_item`, `tool_remove_cart_item`, or `tool_update_stock`.\n"
+            "- ONLY call `tool_finalize_bill(verified_by_retailer=True)` AFTER the retailer explicitly confirms checkout ('OK / Haan / Saree / Bill generate maadi / Bill bhej do').\n"
+            "- For expiry clearance, ONLY call `tool_send_clearance_offer` (<=25% discount) after explicit spoken approval.\n"
+            "- Keep your text/audio output empty after calling tools."
         ),
         tools=[
             tool_search_inventory,

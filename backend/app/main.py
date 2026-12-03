@@ -627,19 +627,33 @@ async def add_or_update_cart_item(req: CartItemRequest) -> dict[str, Any]:
         await hub.broadcast(build_copilot_cart_hint(cart, prefix="Final bill"))
         return cart
     except ProductNotInCatalogError as exc:
+        suggestions = [s["name"] for s in exc.suggestions[:3]]
+        sugg_text = f" Closest saved: {', '.join(suggestions)}." if suggestions else ""
+        msg_text = f"'{exc.query}' is NOT available in store catalog.{sugg_text}"
         await hub.broadcast(
             {
                 "type": "catalog_miss",
                 "query": exc.query,
                 "reason": str(exc),
-                "suggestions": [s["name"] for s in exc.suggestions[:4]],
+                "suggestions": suggestions,
+            }
+        )
+        await hub.broadcast(
+            {
+                "type": "stock_alert",
+                "severity": "out_of_stock",
+                "sku_id": "",
+                "name": exc.query,
+                "requested_qty": req.qty,
+                "available_stock": 0,
+                "message": msg_text,
             }
         )
         await hub.broadcast(
             {
                 "type": "copilot_hint",
-                "kind": "catalog",
-                "text": f"Not in saved catalog: '{exc.query}'.",
+                "kind": "stock",
+                "text": msg_text,
             }
         )
         raise HTTPException(status_code=404, detail=str(exc)) from exc
