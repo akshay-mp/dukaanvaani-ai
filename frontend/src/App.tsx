@@ -661,6 +661,8 @@ export default function App() {
               stockAlert={live.stockAlert}
               onDismissStockAlert={() => live.setStockAlert(null)}
               copilotMessages={live.copilotMessages}
+              priceLookup={live.priceLookup}
+              onDismissPriceLookup={() => live.setPriceLookup(null)}
               cart={cart}
               catalog={catalog}
               recommendations={recommendations}

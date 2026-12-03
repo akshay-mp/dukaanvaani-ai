@@ -24,6 +24,7 @@ import type {
   CatalogItem,
   CopilotMessage,
   GeneratedBill,
+  PriceLookupState,
   StockAlert,
   StockRecommendation,
   TranscriptLine,
@@ -39,6 +40,8 @@ interface CounterPanelProps {
   stockAlert: StockAlert | null;
   onDismissStockAlert: () => void;
   copilotMessages: CopilotMessage[];
+  priceLookup: PriceLookupState | null;
+  onDismissPriceLookup: () => void;
   cart: CartState;
   catalog: CatalogItem[];
   recommendations: StockRecommendation[];
@@ -74,6 +77,8 @@ export function CounterPanel({
   stockAlert,
   onDismissStockAlert,
   copilotMessages,
+  priceLookup,
+  onDismissPriceLookup,
   cart,
   catalog,
   recommendations,
@@ -521,6 +526,91 @@ export function CounterPanel({
             </div>
           ) : (
             <>
+              {/* Instant Price & Stock Lookup Card (Retailer Quote Helper) */}
+              {priceLookup && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-3.5 py-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                      Instant Price &amp; Stock Lookup • &ldquo;{priceLookup.query}&rdquo;
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onDismissPriceLookup}
+                      aria-label="Dismiss price lookup"
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {priceLookup.items.length === 0 ? (
+                    <p className="text-xs font-semibold text-rose-300">
+                      Not in saved catalog — tell customer this item is unavailable.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {priceLookup.items.map((item) => {
+                        const oos = item.available_stock <= 0;
+                        return (
+                          <div
+                            key={item.sku_id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-bold text-white">
+                                {item.name}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
+                                <span
+                                  className={`font-semibold ${
+                                    oos
+                                      ? "text-rose-400"
+                                      : item.available_stock <= 5
+                                      ? "text-amber-300"
+                                      : "text-emerald-300"
+                                  }`}
+                                >
+                                  {oos ? "OUT OF STOCK (0)" : `${item.available_stock} in stock`}
+                                </span>
+                                <span className="text-slate-500">•</span>
+                                <span className="text-sky-300">
+                                  Min Floor: <strong>₹{item.min_price.toFixed(0)}</strong>
+                                </span>
+                                {item.expiry_date && (
+                                  <>
+                                    <span className="text-slate-500">•</span>
+                                    <span className="text-slate-400">Exp {item.expiry_date}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <span className="block text-[9px] uppercase text-slate-400">
+                                  Quote MRP
+                                </span>
+                                <span className="text-base font-extrabold text-amber-300">
+                                  ₹{item.mrp.toFixed(0)}
+                                </span>
+                              </div>
+                              {!oos && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onAddSavedItem(item.sku_id, 1, item.mrp)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/30"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Add
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Out-of-Stock / Low-Stock Live Alert Banner (Retailer Screen) */}
               {stockAlert && (
                 <div

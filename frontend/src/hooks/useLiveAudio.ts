@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CartState, CopilotMessage, StockAlert, TranscriptLine } from "../types";
+import type {
+  CartState,
+  CopilotMessage,
+  PriceLookupItem,
+  PriceLookupState,
+  StockAlert,
+  TranscriptLine,
+} from "../types";
 
 interface UseLiveAudioOptions {
   sessionId?: string;
@@ -52,6 +59,7 @@ export function useLiveAudio({
   const [policyAlert, setPolicyAlert] = useState<string | null>(null);
   const [stockAlert, setStockAlert] = useState<StockAlert | null>(null);
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
+  const [priceLookup, setPriceLookup] = useState<PriceLookupState | null>(null);
 
   const liveWsRef = useRef<WebSocket | null>(null);
   const eventsWsRef = useRef<WebSocket | null>(null);
@@ -190,6 +198,12 @@ export function useLiveAudio({
               requested_qty: Number(data.requested_qty ?? 0),
               available_stock: Number(data.available_stock ?? 0),
               message: data.message,
+              timestamp: new Date().toLocaleTimeString(),
+            });
+          } else if (data.type === "price_lookup" && Array.isArray(data.items)) {
+            setPriceLookup({
+              query: String(data.query || ""),
+              items: data.items as PriceLookupItem[],
               timestamp: new Date().toLocaleTimeString(),
             });
           } else if (data.type === "copilot_hint" && typeof data.text === "string") {
@@ -358,6 +372,12 @@ export function useLiveAudio({
               message: msg.message,
               timestamp: new Date().toLocaleTimeString(),
             });
+          } else if (msg.type === "price_lookup" && Array.isArray(msg.items)) {
+            setPriceLookup({
+              query: String(msg.query || ""),
+              items: msg.items as PriceLookupItem[],
+              timestamp: new Date().toLocaleTimeString(),
+            });
           } else if (msg.type === "copilot_hint" && typeof msg.text === "string") {
             const kind = (msg.kind as CopilotMessage["kind"]) || "bill";
             pushCopilotMessage(kind, msg.text);
@@ -428,6 +448,8 @@ export function useLiveAudio({
     setStockAlert,
     copilotMessages,
     pushCopilotMessage,
+    priceLookup,
+    setPriceLookup,
     appendTranscript,
     startMic,
     stopMic,

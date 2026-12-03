@@ -54,6 +54,21 @@ export interface CopilotMessage {
   timestamp: string;
 }
 
+export interface PriceLookupItem {
+  sku_id: string;
+  name: string;
+  mrp: number;
+  min_price: number;
+  available_stock: number;
+  expiry_date?: string;
+}
+
+export interface PriceLookupState {
+  query: string;
+  items: PriceLookupItem[];
+  timestamp: string;
+}
+
 export interface GeneratedBill {
   order_id: string;
   bill_code: string;

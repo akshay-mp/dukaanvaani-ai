@@ -123,8 +123,61 @@ def build_orchestrator_agent(
         rec_lines = "(No expiring or old/slow-moving stock currently flagged.)"
 
     def tool_search_inventory(query: str) -> dict[str, Any]:
-        """Look up saved products in store inventory. ALWAYS call this before adding anything to cart."""
+        """Look up saved products in store inventory and flash MRP, safe floor, and stock on the retailer screen."""
         matches = search_inventory(query, limit=5, include_out_of_stock=True)
+        max_cap = float(settings.MAX_CLEARANCE_DISCOUNT_PCT)
+        enriched = [
+            {
+                "sku_id": m["sku_id"],
+                "name": m["name"],
+                "mrp": float(m["mrp"]),
+                "min_price": round(float(m["mrp"]) * (1.0 - max_cap / 100.0), 0),
+                "available_stock": int(m["available_stock"]),
+                "expiry_date": m.get("expiry_date", ""),
+            }
+            for m in matches[:3]
+        ]
+        emit_sync({"type": "price_lookup", "query": query, "items": enriched})
+        if enriched:
+            top = enriched[0]
+            stock_txt = (
+                "OUT OF STOCK (0 left)"
+                if top["available_stock"] <= 0
+                else f"{top['available_stock']} in stock"
+            )
+            emit_sync(
+                {
+                    "type": "copilot_hint",
+                    "kind": "stock" if top["available_stock"] <= 0 else "bill",
+                    "text": f"Price check → {top['name']}: MRP ₹{top['mrp']:.0f} (floor ₹{top['min_price']:.0f}) • {stock_txt}",
+                }
+            )
+            if top["available_stock"] <= 0:
+                emit_sync(
+                    {
+                        "type": "stock_alert",
+                        "severity": "out_of_stock",
+                        "sku_id": top["sku_id"],
+                        "name": top["name"],
+                        "requested_qty": 1,
+                        "available_stock": 0,
+                        "message": f"{top['name']} is OUT OF STOCK (0 left). MRP was ₹{top['mrp']:.0f}.",
+                    }
+                )
+        else:
+            msg_text = f"'{query}' is NOT available in store catalog."
+            emit_sync(
+                {
+                    "type": "stock_alert",
+                    "severity": "out_of_stock",
+                    "sku_id": "",
+                    "name": query,
+                    "requested_qty": 1,
+                    "available_stock": 0,
+                    "message": msg_text,
+                }
+            )
+            emit_sync({"type": "copilot_hint", "kind": "stock", "text": msg_text})
         return {"query": query, "matches": matches, "count": len(matches)}
 
     def tool_upsert_cart_item(
@@ -150,6 +203,24 @@ def build_orchestrator_agent(
                 None,
             )
             if matched_item:
+                max_cap = float(settings.MAX_CLEARANCE_DISCOUNT_PCT)
+                item_mrp = float(matched_item.get("mrp") or matched_item["agreed_price"])
+                emit_sync(
+                    {
+                        "type": "price_lookup",
+                        "query": matched_item["name"],
+                        "items": [
+                            {
+                                "sku_id": matched_item["sku_id"],
+                                "name": matched_item["name"],
+                                "mrp": item_mrp,
+                                "min_price": round(item_mrp * (1.0 - max_cap / 100.0), 0),
+                                "available_stock": int(matched_item.get("available_stock", 0)),
+                                "expiry_date": "",
+                            }
+                        ],
+                    }
+                )
                 emit_sync(
                     {
                         "type": "transcript_delta",
@@ -350,7 +421,8 @@ def build_orchestrator_agent(
             f"{rec_lines}\n\n"
             "MANDATORY SILENT TOOL-CALLING RULES (READ CAREFULLY):\n"
             "- The retailer CANNOT hear you. NEVER speak to the customer or retailer. Your ONLY way to update the bill or warn the retailer screen is by calling tools.\n"
-            "- For EVERY product the customer or shopkeeper asks for — IMMEDIATELY call `tool_upsert_cart_item(sku_id_or_name=..., qty=..., agreed_price=...)`.\n"
+            "- INSTANT PRICE & STOCK LOOKUP: Whenever a customer asks a product's price, rate, or availability (e.g. 'how much is ghee?', 'ತುಪ್ಪ ಎಷ್ಟು?', 'kitna hai?', 'do you have sugar?', 'coconut rate?'), IMMEDIATELY call `tool_search_inventory(query=...)` so the product's exact MRP, safe minimum price, and live stock count appear on the retailer's screen at once.\n"
+            "- For EVERY product the customer or shopkeeper asks to buy/add — IMMEDIATELY call `tool_upsert_cart_item(sku_id_or_name=..., qty=..., agreed_price=...)`.\n"
             "- CRITICAL: EVEN IF a requested item has `stock: 0` (e.g. Sunflower Oil) OR is NOT in SAVED STORE CATALOG at all (e.g. Sugar / 'ಶುಗರ್' / 'ಸಕ್ಕರೆ'), call `tool_upsert_cart_item` ONCE for that item so the backend triggers the red OUT OF STOCK / NOT AVAILABLE alert on the retailer's screen. Do NOT re-call it when the shopkeeper merely confirms 'illa / nahi / out of stock'.\n"
             "- Handle Kannada, Hindi, Tamil, Telugu, and noisy ASR phonetic variants aggressively:\n"
             "  • 'ಗೋಧಿ' / 'ಗೋಧಿ ಹಿಟ್ಟು' / 'ಗೋಧಿ ಇಟ್ಟು' / 'ಆಟಾ' / 'wheat flour' -> `sku_aashirvaad_atta`\n"
