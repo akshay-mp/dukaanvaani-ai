@@ -68,6 +68,7 @@ export function BulkStockingFlow({
   const [cameraActive, setCameraActive] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [updatingSku, setUpdatingSku] = useState<string | null>(null);
+  const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -355,18 +356,39 @@ export function BulkStockingFlow({
   };
 
   const handleAdjustSavedStock = async (skuId: string, nextQty: number) => {
-    if (nextQty < 0) return;
+    if (!Number.isFinite(nextQty) || nextQty < 0) return;
+    const cleanQty = Math.floor(nextQty);
     setUpdatingSku(skuId);
     try {
       await fetch("/api/inventory/stock", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sku_id_or_name: skuId, new_quantity: nextQty }),
+        body: JSON.stringify({ sku_id_or_name: skuId, new_quantity: cleanQty }),
+      });
+      setStockDrafts((prev) => {
+        const next = { ...prev };
+        delete next[skuId];
+        return next;
       });
       await onStockUpdated();
     } finally {
       setUpdatingSku(null);
     }
+  };
+
+  const commitStockDraft = (skuId: string, currentStock: number) => {
+    const raw = stockDrafts[skuId];
+    if (raw === undefined) return;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || Math.floor(parsed) === currentStock) {
+      setStockDrafts((prev) => {
+        const next = { ...prev };
+        delete next[skuId];
+        return next;
+      });
+      return;
+    }
+    void handleAdjustSavedStock(skuId, Math.floor(parsed));
   };
 
   const verifiedCount = draftItems.filter((i) => i.verified).length;
@@ -745,34 +767,75 @@ export function BulkStockingFlow({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     disabled={updatingSku === item.sku_id || item.available_stock <= 0}
                     onClick={() =>
                       void handleAdjustSavedStock(item.sku_id, item.available_stock - 1)
                     }
-                    className="h-6 w-6 rounded-md border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                    className="h-7 w-7 rounded-md border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                   >
                     −
                   </button>
-                  <span
-                    className={`min-w-[64px] text-center font-semibold ${
-                      item.available_stock <= 5 ? "text-amber-300" : "text-emerald-300"
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label={`Stock quantity for ${item.name}`}
+                    disabled={updatingSku === item.sku_id}
+                    value={
+                      stockDrafts[item.sku_id] !== undefined
+                        ? stockDrafts[item.sku_id]
+                        : String(item.available_stock)
+                    }
+                    onChange={(e) =>
+                      setStockDrafts((prev) => ({
+                        ...prev,
+                        [item.sku_id]: e.target.value,
+                      }))
+                    }
+                    onBlur={() => commitStockDraft(item.sku_id, item.available_stock)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        setStockDrafts((prev) => {
+                          const next = { ...prev };
+                          delete next[item.sku_id];
+                          return next;
+                        });
+                      }
+                    }}
+                    className={`w-16 rounded-md border bg-slate-950 px-2 py-1 text-center text-xs font-semibold focus:outline-none focus:ring-1 ${
+                      item.available_stock <= 0
+                        ? "border-rose-500/50 text-rose-300 focus:border-rose-400 focus:ring-rose-500/40"
+                        : item.available_stock <= 5
+                        ? "border-amber-500/40 text-amber-300 focus:border-amber-400 focus:ring-amber-500/40"
+                        : "border-slate-700 text-emerald-300 focus:border-emerald-500 focus:ring-emerald-500/40"
                     }`}
-                  >
-                    {item.available_stock} left
-                  </span>
+                  />
                   <button
                     type="button"
                     disabled={updatingSku === item.sku_id}
                     onClick={() =>
                       void handleAdjustSavedStock(item.sku_id, item.available_stock + 1)
                     }
-                    className="h-6 w-6 rounded-md border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                    className="h-7 w-7 rounded-md border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                   >
                     +
                   </button>
+                  {stockDrafts[item.sku_id] !== undefined &&
+                    Number(stockDrafts[item.sku_id]) !== item.available_stock && (
+                      <button
+                        type="button"
+                        disabled={updatingSku === item.sku_id}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => commitStockDraft(item.sku_id, item.available_stock)}
+                        className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-500"
+                      >
+                        Save
+                      </button>
+                    )}
                 </div>
               </div>
             ))
