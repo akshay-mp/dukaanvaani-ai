@@ -34,6 +34,7 @@ from app.db.seed_data import seed_database
 from app.db.storage_client import upload_product_photo
 from app.guardrails.model_armor import ModelArmorGuard
 from app.guardrails.policy_gateway import PolicyGateway, PolicyViolationError
+from app.guardrails.rate_limiter import get_rate_limiter
 from app.integrations.whatsapp import WhatsAppClient
 from app.tools.billing_tools import (
     InsufficientStockError,
@@ -112,10 +113,111 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+AI_RATE_LIMITED_PATHS: set[str] = {
+    "/api/voice/tts",
+    "/api/voice/transcribe",
+    "/api/catalog/classify-batch",
+    "/api/catalog/parse-item-voice",
+    "/api/inventory/intake",
+    "/api/inventory/intake/analyze-photo",
+    "/api/inventory/intake/parse-voice",
+    "/api/cart/voice-correct",
+    "/api/clearance/voice-approve",
+    "/webhook/whatsapp/voice-note",
+}
+
+
+def _extract_client_ip(headers: Any, fallback_host: str | None) -> str:
+    forwarded = headers.get("x-forwarded-for", "") if headers else ""
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return fallback_host or "unknown"
+
+
+async def _read_bounded_upload(
+    upload: UploadFile,
+    *,
+    allowed_prefixes: tuple[str, ...],
+) -> tuple[bytes, str]:
+    """Read an UploadFile with strict MIME-type and byte-size caps to prevent OOM/GCS abuse."""
+    settings = get_settings()
+    mime = (upload.content_type or "").split(";")[0].strip().lower()
+    if mime and not any(mime.startswith(prefix) for prefix in allowed_prefixes):
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported media type '{mime}'. Allowed: {', '.join(allowed_prefixes)}.",
+        )
+    data = await upload.read(settings.MAX_UPLOAD_BYTES + 1)
+    if len(data) > settings.MAX_UPLOAD_BYTES:
+        mb = settings.MAX_UPLOAD_BYTES / (1024 * 1024)
+        raise HTTPException(
+            status_code=413,
+            detail=f"Uploaded file exceeds maximum allowed size ({mb:.0f} MB).",
+        )
+    return data, mime
+
+
+@app.middleware("http")
+async def security_and_rate_limit_middleware(request: Request, call_next):
+    """Apply per-IP rate limits, daily AI budget circuit breaker, and security headers."""
+    settings = get_settings()
+    path = request.url.path
+
+    if settings.RATE_LIMIT_ENABLED and path.startswith(("/api/", "/webhook/")):
+        limiter = get_rate_limiter()
+        client_ip = _extract_client_ip(
+            request.headers,
+            request.client.host if request.client else None,
+        )
+        # Strict rate limit on destructive /api/seed calls
+        if path == "/api/seed" and request.method == "POST":
+            res = limiter.check_ip(client_ip, "seed", limit=3, window_seconds=60)
+            if not res.allowed:
+                return JSONResponse(
+                    {"detail": res.reason},
+                    status_code=429,
+                    headers={"Retry-After": str(res.retry_after_seconds)},
+                )
+        # Per-IP + global daily budget cap on expensive Vertex AI / GCS endpoints
+        if path in AI_RATE_LIMITED_PATHS and request.method == "POST":
+            ip_res = limiter.check_ip(
+                client_ip, "ai_endpoint", limit=settings.RATE_LIMIT_AI_PER_MIN, window_seconds=60
+            )
+            if not ip_res.allowed:
+                return JSONResponse(
+                    {"detail": ip_res.reason},
+                    status_code=429,
+                    headers={"Retry-After": str(ip_res.retry_after_seconds)},
+                )
+            if not settings.USE_MOCK_DB:
+                daily_res = limiter.check_and_increment_daily_ai(settings.MAX_DAILY_AI_CALLS)
+                if not daily_res.allowed:
+                    return JSONResponse(
+                        {"detail": daily_res.reason},
+                        status_code=429,
+                        headers={"Retry-After": str(daily_res.retry_after_seconds)},
+                    )
+        else:
+            gen_res = limiter.check_ip(
+                client_ip, "general_api", limit=settings.RATE_LIMIT_GENERAL_PER_MIN, window_seconds=60
+            )
+            if not gen_res.allowed:
+                return JSONResponse(
+                    {"detail": gen_res.reason},
+                    status_code=429,
+                    headers={"Retry-After": str(gen_res.retry_after_seconds)},
+                )
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 class CartItemRequest(BaseModel):
@@ -190,7 +292,7 @@ class CatalogPublishRequest(BaseModel):
 
 
 class VoiceTtsRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=500)
 
 
 class WhatsAppInboundSimulatorRequest(BaseModel):
@@ -266,19 +368,26 @@ async def voice_tts(req: VoiceTtsRequest) -> Response:
 
 @app.post("/api/voice/transcribe")
 async def voice_transcribe(audio: UploadFile = File(...)) -> dict[str, str]:
-    raw = await audio.read()
-    mime = (audio.content_type or "audio/webm").split(";")[0].strip()
-    transcript = transcribe_audio_bytes(raw, mime_type=mime)
+    raw, mime = await _read_bounded_upload(audio, allowed_prefixes=("audio/", "video/webm", "application/octet-stream"))
+    transcript = transcribe_audio_bytes(raw, mime_type=mime or "audio/webm")
     return {"transcript": transcript}
 
 
 @app.post("/api/catalog/classify-batch")
 async def classify_catalog_batch(photos: list[UploadFile] = File(...)) -> dict[str, Any]:
+    settings = get_settings()
+    if len(photos) > settings.MAX_BATCH_PHOTOS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {settings.MAX_BATCH_PHOTOS} photos may be uploaded per batch.",
+        )
     default_expiry = (date.today() + timedelta(days=30)).isoformat()
     classified_items: list[dict[str, Any]] = []
     for idx, photo in enumerate(photos):
-        image_bytes = await photo.read()
-        image_mime = photo.content_type or "image/jpeg"
+        image_bytes, image_mime = await _read_bounded_upload(
+            photo, allowed_prefixes=("image/", "application/octet-stream")
+        )
+        image_mime = image_mime or "image/jpeg"
         filename = photo.filename or f"product_{idx + 1}.jpg"
         image_url = (
             upload_product_photo(filename, image_bytes, image_mime)
@@ -362,8 +471,10 @@ async def analyze_intake_photo(photo: UploadFile | None = File(None)) -> dict[st
     image_bytes: bytes | None = None
     image_mime = "image/jpeg"
     if photo is not None:
-        image_bytes = await photo.read()
-        image_mime = photo.content_type or "image/jpeg"
+        image_bytes, detected_mime = await _read_bounded_upload(
+            photo, allowed_prefixes=("image/", "application/octet-stream")
+        )
+        image_mime = detected_mime or "image/jpeg"
         if image_bytes:
             image_url = upload_product_photo(
                 photo.filename or "intake.jpg", image_bytes, image_mime
@@ -437,8 +548,10 @@ async def intake_stock(
     image_bytes: bytes | None = None
     image_mime = "image/jpeg"
     if photo is not None:
-        image_bytes = await photo.read()
-        image_mime = photo.content_type or "image/jpeg"
+        image_bytes, detected_mime = await _read_bounded_upload(
+            photo, allowed_prefixes=("image/", "application/octet-stream")
+        )
+        image_mime = detected_mime or "image/jpeg"
         if image_bytes:
             image_url = upload_product_photo(photo.filename or "intake.jpg", image_bytes, image_mime)
 
@@ -941,8 +1054,10 @@ async def receive_whatsapp_voice_note(
     sku_id: str = Form(""),
 ) -> JSONResponse:
     """Transcribe an inbound WhatsApp voice-note audio upload and route it like a text reply."""
-    audio_bytes = await audio.read()
-    audio_mime = (audio.content_type or "audio/webm").split(";")[0].strip()
+    audio_bytes, audio_mime = await _read_bounded_upload(
+        audio, allowed_prefixes=("audio/", "video/webm", "application/octet-stream")
+    )
+    audio_mime = audio_mime or "audio/webm"
     transcript = transcribe_audio_bytes(audio_bytes, audio_mime)
     if not transcript:
         raise HTTPException(status_code=400, detail="Voice note transcription returned no text.")
@@ -975,6 +1090,16 @@ async def ws_events(websocket: WebSocket) -> None:
 
 @app.websocket("/ws/live")
 async def ws_live(websocket: WebSocket, session_id: str = "default") -> None:
+    settings = get_settings()
+    if settings.RATE_LIMIT_ENABLED:
+        client_ip = _extract_client_ip(
+            websocket.headers,
+            websocket.client.host if websocket.client else None,
+        )
+        ws_res = get_rate_limiter().check_ip(client_ip, "ws_live", limit=10, window_seconds=60)
+        if not ws_res.allowed:
+            await websocket.close(code=1008, reason=ws_res.reason)
+            return
     await hub.connect(websocket)
     try:
         await run_adk_live_session(websocket, session_id=session_id, broadcast=hub.broadcast)

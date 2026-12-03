@@ -11,10 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.db.firestore_client import get_db
 from app.db.seed_data import seed_database
+from app.guardrails.rate_limiter import get_rate_limiter
 from app.main import app
 
 
 def _client() -> TestClient:
+    get_rate_limiter().reset()
     db = get_db(use_mock=True)
     db.reset_mock()
     seed_database(db, force=True)

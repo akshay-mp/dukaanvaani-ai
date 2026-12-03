@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     MAX_CLEARANCE_DISCOUNT_PCT: int = 25
     MAX_LIVE_SESSION_SECONDS: int = 300
     MAX_CONCURRENT_LIVE_SESSIONS: int = 3
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_GENERAL_PER_MIN: int = 120
+    RATE_LIMIT_AI_PER_MIN: int = 20
+    MAX_DAILY_AI_CALLS: int = 500
+    MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024
+    MAX_BATCH_PHOTOS: int = 10
 
     # WhatsApp Cloud API / Simulator
     WHATSAPP_SIMULATOR_MODE: bool = True
