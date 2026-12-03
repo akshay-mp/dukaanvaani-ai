@@ -160,47 +160,62 @@ export function useLiveAudio({
     []
   );
 
-  // Passive background event bus (/ws/events) for REST + webhook real-time updates
+  // Passive background event bus (/ws/events) with auto-reconnect for REST + webhook updates
   useEffect(() => {
-    const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${window.location.host}/ws/events`);
-    eventsWsRef.current = ws;
+    let closedByCleanup = false;
+    let reconnectTimer: number | null = null;
 
-    ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data) as Record<string, unknown>;
-        if (data.type === "cart_updated" && data.cart && onCartUpdatedRef.current) {
-          onCartUpdatedRef.current(data.cart as CartState);
-        } else if (data.type === "transcript_delta" && typeof data.text === "string") {
-          appendTranscript(
-            (data.speaker as TranscriptLine["speaker"]) || "system",
-            data.text,
-            Boolean(data.is_partial)
-          );
-        } else if (data.type === "stock_alert" && typeof data.message === "string") {
-          setStockAlert({
-            severity: data.severity === "out_of_stock" ? "out_of_stock" : "low_stock",
-            sku_id: String(data.sku_id || ""),
-            name: String(data.name || ""),
-            requested_qty: Number(data.requested_qty ?? 0),
-            available_stock: Number(data.available_stock ?? 0),
-            message: data.message,
-            timestamp: new Date().toLocaleTimeString(),
-          });
-        } else if (data.type === "copilot_hint" && typeof data.text === "string") {
-          const kind = (data.kind as CopilotMessage["kind"]) || "bill";
-          pushCopilotMessage(kind, data.text);
-        } else if (data.type === "policy_blocked" && data.reason) {
-          setPolicyAlert(String(data.reason));
+    const connect = () => {
+      if (closedByCleanup) return;
+      const proto = window.location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${window.location.host}/ws/events`);
+      eventsWsRef.current = ws;
+
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data) as Record<string, unknown>;
+          if (data.type === "cart_updated" && data.cart && onCartUpdatedRef.current) {
+            onCartUpdatedRef.current(data.cart as CartState);
+          } else if (data.type === "transcript_delta" && typeof data.text === "string") {
+            appendTranscript(
+              (data.speaker as TranscriptLine["speaker"]) || "system",
+              data.text,
+              Boolean(data.is_partial)
+            );
+          } else if (data.type === "stock_alert" && typeof data.message === "string") {
+            setStockAlert({
+              severity: data.severity === "out_of_stock" ? "out_of_stock" : "low_stock",
+              sku_id: String(data.sku_id || ""),
+              name: String(data.name || ""),
+              requested_qty: Number(data.requested_qty ?? 0),
+              available_stock: Number(data.available_stock ?? 0),
+              message: data.message,
+              timestamp: new Date().toLocaleTimeString(),
+            });
+          } else if (data.type === "copilot_hint" && typeof data.text === "string") {
+            const kind = (data.kind as CopilotMessage["kind"]) || "bill";
+            pushCopilotMessage(kind, data.text);
+          } else if (data.type === "policy_blocked" && data.reason) {
+            setPolicyAlert(String(data.reason));
+          }
+          onEventRef.current?.(data);
+        } catch {
+          // Ignore malformed events
         }
-        onEventRef.current?.(data);
-      } catch {
-        // Ignore malformed events
-      }
+      };
+
+      ws.onclose = () => {
+        if (!closedByCleanup) {
+          reconnectTimer = window.setTimeout(connect, 2000);
+        }
+      };
     };
 
+    connect();
     return () => {
-      ws.close();
+      closedByCleanup = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      eventsWsRef.current?.close();
     };
   }, [appendTranscript, pushCopilotMessage]);
 
@@ -325,12 +340,27 @@ export function useLiveAudio({
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data) as Record<string, unknown>;
-          if (msg.type === "transcript_delta" && typeof msg.text === "string") {
+          if (msg.type === "cart_updated" && msg.cart && onCartUpdatedRef.current) {
+            onCartUpdatedRef.current(msg.cart as CartState);
+          } else if (msg.type === "transcript_delta" && typeof msg.text === "string") {
             appendTranscript(
               (msg.speaker as TranscriptLine["speaker"]) || "counter",
               msg.text,
               Boolean(msg.is_partial)
             );
+          } else if (msg.type === "stock_alert" && typeof msg.message === "string") {
+            setStockAlert({
+              severity: msg.severity === "out_of_stock" ? "out_of_stock" : "low_stock",
+              sku_id: String(msg.sku_id || ""),
+              name: String(msg.name || ""),
+              requested_qty: Number(msg.requested_qty ?? 0),
+              available_stock: Number(msg.available_stock ?? 0),
+              message: msg.message,
+              timestamp: new Date().toLocaleTimeString(),
+            });
+          } else if (msg.type === "copilot_hint" && typeof msg.text === "string") {
+            const kind = (msg.kind as CopilotMessage["kind"]) || "bill";
+            pushCopilotMessage(kind, msg.text);
           } else if (msg.type === "session_status") {
             if (typeof msg.model === "string") setActiveModel(msg.model);
             if (typeof msg.status === "string") setWsStatus(msg.status);
@@ -340,9 +370,8 @@ export function useLiveAudio({
           } else if (msg.type === "catalog_miss" && typeof msg.reason === "string") {
             setPolicyAlert(msg.reason);
             appendTranscript("system", msg.reason);
-          } else if (msg.type === "bill_generated") {
-            onEventRef.current?.(msg);
           }
+          onEventRef.current?.(msg);
         } catch {
           // Ignore non-JSON frames
         }
@@ -364,7 +393,7 @@ export function useLiveAudio({
       );
       setWsStatus("mic_blocked");
     }
-  }, [micActive, sessionId, appendTranscript]);
+  }, [micActive, sessionId, appendTranscript, pushCopilotMessage]);
 
   const sendTextTurn = useCallback(
     (text: string) => {
