@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+.vite/
+
+# Environment & Secrets
+.env
+.env.local
+*.pem
+*service-account*.json
+!backend/tests/fixtures/*.json
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
