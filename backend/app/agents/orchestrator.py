@@ -137,8 +137,8 @@ def build_orchestrator_agent(
             }
             for m in matches[:3]
         ]
-        emit_sync({"type": "price_lookup", "query": query, "items": enriched})
         if enriched:
+            emit_sync({"type": "price_lookup", "query": query, "items": enriched})
             top = enriched[0]
             stock_txt = (
                 "OUT OF STOCK (0 left)"
@@ -164,7 +164,8 @@ def build_orchestrator_agent(
                         "message": f"{top['name']} is OUT OF STOCK (0 left). MRP was ₹{top['mrp']:.0f}.",
                     }
                 )
-        else:
+        elif any(ch.isascii() and ch.isalnum() for ch in query):
+            emit_sync({"type": "price_lookup", "query": query, "items": []})
             msg_text = f"'{query}' is NOT available in store catalog."
             emit_sync(
                 {
