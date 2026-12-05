@@ -289,6 +289,13 @@ export function CounterPanel({
             {micActive ? "Pause Ambient Mic" : "Start Ambient Counter Mic"}
           </button>
 
+          <p className="text-center text-[11px] text-slate-400">
+            Billing keyword:{" "}
+            <strong className="text-sky-300">&ldquo;Gemini do the billing&rdquo;</strong> /{" "}
+            <strong className="text-sky-300">&ldquo;Gemini bill madu&rdquo;</strong> /{" "}
+            <strong className="text-sky-300">&ldquo;ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡು&rdquo;</strong>
+          </p>
+
           {micActive && (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
               <span className="text-[11px] font-medium text-emerald-300 whitespace-nowrap">

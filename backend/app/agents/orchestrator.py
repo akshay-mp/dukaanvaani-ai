@@ -92,9 +92,28 @@ class LiveSessionSlotTracker:
 _slot_tracker = LiveSessionSlotTracker(get_settings().MAX_CONCURRENT_LIVE_SESSIONS)
 
 
+_BILLING_WAKE_RE = re.compile(
+    r"(?:gemini|geminy|jemini|jamini|ಜೆಮಿನಿ|ಜಮಿನಿ|जेमिनी|जमिनी)",
+    re.IGNORECASE,
+)
+_BILLING_ACTION_RE = re.compile(
+    r"(?:bill\w*|ಬಿಲ್\w*|बिल\w*|madu|maadu|madi|maadi|ಮಾಡು|ಮಾಡಿ|karo|banao|bhej)",
+    re.IGNORECASE,
+)
+
+
+def is_billing_wake_phrase(text: str) -> bool:
+    """Return True only when the speaker uses the explicit Gemini billing wake keyword."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    return bool(_BILLING_WAKE_RE.search(cleaned) and _BILLING_ACTION_RE.search(cleaned))
+
+
 def build_orchestrator_agent(
     session_id: str,
     emit_sync: Callable[[dict[str, Any]], None],
+    billing_gate: dict[str, float] | None = None,
 ) -> Agent:
     """Build the single root ADK Agent strictly grounded in saved store inventory."""
     settings = get_settings()
@@ -342,7 +361,14 @@ def build_orchestrator_agent(
         customer_name: str = "Ravi K.",
         verified_by_retailer: bool = False,
     ) -> dict[str, Any]:
-        """Deduct saved stock and generate a shareable WhatsApp bill ONLY after retailer verifies."""
+        """Deduct saved stock and generate a shareable WhatsApp bill ONLY after the 'Gemini ... bill' wake keyword."""
+        if billing_gate is not None and time.monotonic() > billing_gate.get("armed_until", 0.0):
+            return {
+                "status": "listening",
+                "reason": "Billing wake keyword ('Gemini do the billing' / 'Gemini bill madu') not spoken yet. Keep listening.",
+            }
+        if not get_cart(session_id).get("items"):
+            return {"status": "listening", "reason": "Cart is empty or already billed."}
         try:
             res = finalize_bill_and_send_whatsapp(
                 customer_phone=customer_phone,
@@ -351,6 +377,8 @@ def build_orchestrator_agent(
                 verified_by_retailer=verified_by_retailer,
                 agent_name="CounterListenerAgent",
             )
+            if billing_gate is not None:
+                billing_gate["armed_until"] = 0.0
             emit_sync({"type": "cart_updated", "cart": get_cart(session_id)})
             emit_sync({"type": "whatsapp_sent", "message": res["whatsapp_message"]})
             emit_sync(
@@ -362,6 +390,13 @@ def build_orchestrator_agent(
                 }
             )
             emit_sync({"type": "inventory_updated"})
+            emit_sync(
+                {
+                    "type": "copilot_hint",
+                    "kind": "bill",
+                    "text": f"Wake keyword heard → Bill #{res['order']['bill_code']} generated (₹{res['order']['total_amount']:.0f}).",
+                }
+            )
             return {
                 "status": "billed",
                 "order_id": res["order"]["order_id"],
@@ -440,7 +475,7 @@ def build_orchestrator_agent(
             "- LIVE PRICE UPDATES: If the retailer or customer states or revises a specific item's price (e.g. 'coconut is 45 rupees', 'ತೆಂಗಿನಕಾಯಿ 45 ರೂಪಾಯಿ', 'make coconut 45'), IMMEDIATELY call `tool_upsert_cart_item(sku_id_or_name=..., qty=..., agreed_price=45)` to update that item's price in the cart.\n"
             "- LIVE BARGAINING & DISCOUNTS: If the customer and retailer negotiate a discount or final total (e.g. '10 rupees off', 'give 20 rupees discount', '20 ರೂಪಾಯಿ ಕಮ್ಮಿ ಮಾಡಿ', '20 rupees ok', '10% off', 'make it ₹280'), IMMEDIATELY call `tool_apply_cart_discount(discount_amount=..., discount_pct=..., negotiated_total=...)`. If bargaining moves from ₹10 to ₹20 off, call `tool_apply_cart_discount(discount_amount=20)` again to update it.\n"
             "- If the retailer corrects a product, quantity, or stock count, call `tool_upsert_cart_item`, `tool_remove_cart_item`, or `tool_update_stock`.\n"
-            "- DO NOT PREMATURELY FINALIZE THE BILL: NEVER call `tool_finalize_bill` on casual agreement words like 'OK', 'Saree', 'Haan', or '20 rupees ok' during bargaining! ONLY call `tool_finalize_bill(verified_by_retailer=True)` when the retailer explicitly commands checkout with the word 'bill' ('bill generate maadi', 'bill bhej do', 'send bill', 'finalize bill').\n"
+            "- BILLING WAKE KEYWORD (STRICT): NEVER call `tool_finalize_bill` during normal conversation or bargaining! ONLY call `tool_finalize_bill(verified_by_retailer=True)` when the retailer speaks the exact wake phrase: 'Gemini do the billing', 'Gemini bill madu', 'ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡು', 'ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡಿ', or 'जेमिनी बिल करो'. Otherwise keep listening silently.\n"
             "- For expiry clearance, ONLY call `tool_send_clearance_offer` (<=25% discount) after explicit spoken approval.\n"
             "- Keep your text/audio output empty after calling tools."
         ),
@@ -489,6 +524,49 @@ async def run_adk_live_session(
     live_queue = LiveRequestQueue()
     session_service = InMemorySessionService()
     session_started_at = time.monotonic()
+    billing_gate: dict[str, float] = {"armed_until": 0.0}
+    tx_buffer: list[str] = []
+
+    async def _trigger_wake_billing(utterance: str) -> None:
+        """Deterministically finalize the live cart when the explicit Gemini billing wake keyword is heard."""
+        billing_gate["armed_until"] = time.monotonic() + 15.0
+        cart_now = get_cart(session_id)
+        if not cart_now.get("items"):
+            await broadcast(
+                {
+                    "type": "copilot_hint",
+                    "kind": "bill",
+                    "text": "Billing wake keyword heard, but cart is empty — keep listening.",
+                }
+            )
+            return
+        try:
+            res = finalize_bill_and_send_whatsapp(
+                session_id=session_id,
+                verified_by_retailer=True,
+                agent_name="CounterListenerAgent",
+            )
+            billing_gate["armed_until"] = 0.0
+            await broadcast({"type": "cart_updated", "cart": get_cart(session_id)})
+            await broadcast({"type": "whatsapp_sent", "message": res["whatsapp_message"]})
+            await broadcast(
+                {
+                    "type": "bill_generated",
+                    "order": res["order"],
+                    "receipt_text": res["receipt_text"],
+                    "whatsapp_share_url": res["whatsapp_share_url"],
+                }
+            )
+            await broadcast({"type": "inventory_updated"})
+            await broadcast(
+                {
+                    "type": "copilot_hint",
+                    "kind": "bill",
+                    "text": f"Wake keyword heard → Bill #{res['order']['bill_code']} generated (₹{res['order']['total_amount']:.0f}).",
+                }
+            )
+        except Exception as exc:
+            await broadcast({"type": "policy_blocked", "reason": str(exc)})
 
     async def _send_ws(payload: dict[str, Any]) -> None:
         try:
@@ -497,7 +575,7 @@ async def run_adk_live_session(
             pass
 
     async def _run_model_stream(model_name: str) -> None:
-        agent = build_orchestrator_agent(session_id, emit_sync)
+        agent = build_orchestrator_agent(session_id, emit_sync, billing_gate=billing_gate)
         agent.model = model_name
         runner = Runner(
             app_name="dukaanvaani_ai",
@@ -552,11 +630,16 @@ async def run_adk_live_session(
             in_tx = getattr(event, "input_transcription", None)
             if in_tx and getattr(in_tx, "text", None):
                 in_finished = bool(getattr(in_tx, "finished", True))
+                tx_buffer.append(in_tx.text)
                 if in_finished:
-                    screen = guard.screen_text(in_tx.text, source="live_audio_input")
+                    full_text = "".join(tx_buffer).strip()
+                    tx_buffer.clear()
+                    screen = guard.screen_text(full_text, source="live_audio_input")
                     if not screen.allowed:
                         await _send_ws({"type": "policy_blocked", "reason": screen.reason})
                         continue
+                    if is_billing_wake_phrase(full_text):
+                        await _trigger_wake_billing(full_text)
                 await _send_ws(
                     {
                         "type": "transcript_delta",
@@ -593,6 +676,9 @@ async def run_adk_live_session(
                 await _send_ws(
                     {"type": "transcript_delta", "speaker": "counter", "text": text}
                 )
+                if is_billing_wake_phrase(text):
+                    await _trigger_wake_billing(text)
+                    continue
                 live_queue.send_content(
                     types.Content(role="user", parts=[types.Part(text=text)])
                 )

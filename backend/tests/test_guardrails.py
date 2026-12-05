@@ -179,3 +179,20 @@ def test_upload_caps_mime_filter_tts_limit_and_security_headers() -> None:
     r_429 = client.post("/api/seed")
     assert r_429.status_code == 429
     assert "Retry-After" in r_429.headers
+
+
+def test_billing_wake_phrase_detection() -> None:
+    from app.agents.orchestrator import is_billing_wake_phrase
+
+    # Should trigger billing
+    assert is_billing_wake_phrase("Gemini do the billing") is True
+    assert is_billing_wake_phrase("Gemini bill madu") is True
+    assert is_billing_wake_phrase("ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡು") is True
+    assert is_billing_wake_phrase("ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡಿ") is True
+    assert is_billing_wake_phrase("जेमिनी बिल करो") is True
+
+    # Must NOT trigger billing (keep listening)
+    assert is_billing_wake_phrase("OK 20 rupees discount") is False
+    assert is_billing_wake_phrase("ಸರಿ 20 ರೂಪಾಯಿ ಕಡಿಮೆ") is False
+    assert is_billing_wake_phrase("What is the bill amount?") is False
+    assert is_billing_wake_phrase("Gemini how much is ghee?") is False
