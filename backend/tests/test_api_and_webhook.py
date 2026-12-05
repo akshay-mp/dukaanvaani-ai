@@ -543,3 +543,10 @@ def test_out_of_stock_and_max_discount_copilot_metrics() -> None:
     )
     assert r_oos.status_code == 400
     assert "only 0 in stock" in r_oos.json()["detail"]
+
+    # 4. Reset demo restores clean 15 seeded SKUs and empties cart
+    r_reset = client.post("/api/demo/reset?session_id=oos1")
+    assert r_reset.status_code == 200
+    assert r_reset.json()["status"] == "reset"
+    assert r_reset.json()["batches_written"] == 15
+    assert client.get("/api/cart?session_id=oos1").json()["items"] == []

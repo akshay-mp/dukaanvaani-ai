@@ -51,6 +51,20 @@ class DatabaseClient:
             for col in self.COLLECTIONS:
                 self._mock_store[col] = {}
 
+    def clear_collection(self, collection: str) -> int:
+        """Delete all documents in a collection (mock or live Firestore)."""
+        if self.use_mock:
+            with self._lock:
+                count = len(self._mock_store.get(collection, {}))
+                self._mock_store[collection] = {}
+                return count
+
+        deleted = 0
+        for snap in self._fs_client.collection(collection).stream():
+            snap.reference.delete()
+            deleted += 1
+        return deleted
+
     def set_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Create or overwrite a document by ID."""
         record = copy.deepcopy(data)

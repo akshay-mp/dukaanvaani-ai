@@ -42,6 +42,7 @@ from app.tools.billing_tools import (
     apply_cart_discount,
     build_copilot_cart_hint,
     build_stock_alert_event,
+    clear_cart,
     finalize_bill_and_send_whatsapp,
     get_cart,
     remove_cart_item,
@@ -174,8 +175,8 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             request.headers,
             request.client.host if request.client else None,
         )
-        # Strict rate limit on destructive /api/seed calls
-        if path == "/api/seed" and request.method == "POST":
+        # Strict rate limit on destructive /api/seed and /api/demo/reset calls
+        if path in ("/api/seed", "/api/demo/reset") and request.method == "POST":
             res = limiter.check_ip(client_ip, "seed", limit=3, window_seconds=60)
             if not res.allowed:
                 return JSONResponse(
@@ -322,6 +323,23 @@ def seed_endpoint(force: bool = False) -> dict[str, Any]:
     db = get_db()
     res = seed_database(db, force=force)
     return {"status": "seeded", **res}
+
+
+@app.post("/api/demo/reset")
+async def reset_demo_data(session_id: str = "default") -> dict[str, Any]:
+    """Reset Firestore demo collections and live cart back to a clean seeded state for the next tester."""
+    db = get_db()
+    for col in ("inventory_batches", "orders", "clearance_campaigns", "whatsapp_messages", "audit_logs"):
+        db.clear_collection(col)
+    clear_cart(session_id)
+    res = seed_database(db, force=True)
+    await hub.broadcast({"type": "cart_updated", "cart": get_cart(session_id)})
+    await hub.broadcast({"type": "inventory_updated"})
+    await hub.broadcast({"type": "expiry_alert", "alerts": get_expiring_batches()})
+    await hub.broadcast(
+        {"type": "recommendations_updated", "recommendations": get_stock_recommendations(limit=8)}
+    )
+    return {"status": "reset", **res}
 
 
 @app.get("/api/inventory")

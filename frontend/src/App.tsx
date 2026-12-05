@@ -4,6 +4,7 @@ import {
   MessageCircle,
   Mic,
   Radar,
+  RotateCcw,
   ShieldCheck,
   ShieldX,
   Sparkles,
@@ -72,6 +73,7 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [latestBill, setLatestBill] = useState<GeneratedBill | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
 
   const fetchRecommendations = useCallback(async (phone: string) => {
@@ -419,6 +421,26 @@ export default function App() {
     }
   };
 
+  const handleResetDemo = async () => {
+    if (resettingDemo) return;
+    setResettingDemo(true);
+    try {
+      const resp = await fetch("/api/demo/reset?session_id=default", { method: "POST" });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ detail: "Reset rate-limited; try again shortly." }));
+        live.setPolicyAlert(err.detail || "Reset failed");
+        return;
+      }
+      setLatestBill(null);
+      live.setStockAlert(null);
+      live.setPriceLookup(null);
+      live.setPolicyAlert(null);
+      await refreshAll();
+    } finally {
+      setResettingDemo(false);
+    }
+  };
+
   const navItems: { id: ActiveView; label: string; badge?: string }[] = [
     { id: "stocking", label: "1. Stock Catalog", badge: String(catalog.length) },
     {
@@ -492,14 +514,27 @@ export default function App() {
             </nav>
           )}
 
-          <button
-            type="button"
-            onClick={() => setAuditOpen(true)}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Audit ({auditLogs.length})
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={resettingDemo}
+              onClick={() => void handleResetDemo()}
+              title="Reset catalog, cart, WhatsApp feed, and audit logs to a fresh demo state"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-50 transition"
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${resettingDemo ? "animate-spin" : ""}`} />
+              {resettingDemo ? "Resetting..." : "Reset Demo"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAuditOpen(true)}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Audit ({auditLogs.length})
+            </button>
+          </div>
         </div>
       </header>
 
