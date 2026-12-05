@@ -272,7 +272,7 @@ export function useLiveAudio({
     }
   }, [micActive, remainingSeconds, appendTranscript, stopMic]);
 
-  const startMic = useCallback(async () => {
+  const startMic = useCallback(async (lang: "kn" | "hi" | "en" = "kn") => {
     if (micActive) return;
     setPolicyAlert(null);
     setRemainingSeconds(300);
@@ -297,7 +297,7 @@ export function useLiveAudio({
 
       const proto = window.location.protocol === "https:" ? "wss" : "ws";
       const ws = new WebSocket(
-        `${proto}://${window.location.host}/ws/live?session_id=${encodeURIComponent(sessionId)}`
+        `${proto}://${window.location.host}/ws/live?session_id=${encodeURIComponent(sessionId)}&lang=${encodeURIComponent(lang)}`
       );
       liveWsRef.current = ws;
       setWsStatus("connecting");

@@ -48,7 +48,7 @@ interface CounterPanelProps {
   customerPhone: string;
   onCustomerPhoneChange: (phone: string) => void;
   latestBill: GeneratedBill | null;
-  onStartMic: () => void;
+  onStartMic: (lang?: "kn" | "hi" | "en") => void;
   onStopMic: () => void;
   onAddSavedItem: (skuId: string, qty: number, agreedPrice: number) => Promise<void>;
   onAddRecommendation: (rec: StockRecommendation) => Promise<void>;
@@ -96,6 +96,7 @@ export function CounterPanel({
   onClearBill,
 }: CounterPanelProps) {
   const [verifyMode, setVerifyMode] = useState(false);
+  const [counterLang, setCounterLang] = useState<"kn" | "hi" | "en">("kn");
   const [customerName, setCustomerName] = useState("Ravi Kumar");
   const [selectedSku, setSelectedSku] = useState("");
   const [addingRecSku, setAddingRecSku] = useState<string | null>(null);
@@ -246,7 +247,7 @@ export function CounterPanel({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
       {/* LEFT: Ambient Counter Listening (Strictly Matched to Saved Stock) */}
       <section className="lg:col-span-6 flex flex-col rounded-2xl border border-slate-800 bg-slate-900/95 shadow-xl overflow-hidden">
-        <header className="flex items-center justify-between border-b border-slate-800 bg-blue-600/10 px-4 py-3">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-blue-600/10 px-4 py-3">
           <div>
             <h2 className="text-sm font-bold text-white">
               Ambient Counter Voice Listener
@@ -255,30 +256,55 @@ export function CounterPanel({
               Matches strictly against {catalog.length} saved catalog items — zero phantom items
             </p>
           </div>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-              micActive
-                ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
-                : "bg-slate-800 text-slate-400"
-            }`}
-          >
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950/80 p-0.5 text-[10px] font-semibold">
+              {(
+                [
+                  { id: "kn", label: "ಕನ್ನಡ" },
+                  { id: "hi", label: "हिंदी" },
+                  { id: "en", label: "EN" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={micActive}
+                  onClick={() => setCounterLang(opt.id)}
+                  className={`rounded px-2 py-0.5 transition disabled:opacity-60 ${
+                    counterLang === opt.id
+                      ? "bg-blue-600 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <span
-              className={`h-2 w-2 rounded-full ${
-                micActive ? "animate-pulse bg-rose-400" : "bg-slate-500"
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                micActive
+                  ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
+                  : "bg-slate-800 text-slate-400"
               }`}
-            />
-            {micActive
-              ? `LIVE (${mins}:${secs})`
-              : wsStatus === "disconnected"
-                ? "Ready"
-                : wsStatus}
-          </span>
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  micActive ? "animate-pulse bg-rose-400" : "bg-slate-500"
+                }`}
+              />
+              {micActive
+                ? `LIVE (${mins}:${secs})`
+                : wsStatus === "disconnected"
+                  ? "Ready"
+                  : wsStatus}
+            </span>
+          </div>
         </header>
 
         <div className="flex flex-col gap-3 p-4 flex-1">
           <button
             type="button"
-            onClick={micActive ? onStopMic : onStartMic}
+            onClick={micActive ? onStopMic : () => onStartMic(counterLang)}
             className={`w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
               micActive
                 ? "bg-rose-600 hover:bg-rose-500 text-white"

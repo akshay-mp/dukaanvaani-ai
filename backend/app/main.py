@@ -1103,7 +1103,11 @@ async def ws_events(websocket: WebSocket) -> None:
 
 
 @app.websocket("/ws/live")
-async def ws_live(websocket: WebSocket, session_id: str = "default") -> None:
+async def ws_live(
+    websocket: WebSocket,
+    session_id: str = "default",
+    lang: str = "kn",
+) -> None:
     settings = get_settings()
     if settings.RATE_LIMIT_ENABLED:
         client_ip = _extract_client_ip(
@@ -1116,7 +1120,9 @@ async def ws_live(websocket: WebSocket, session_id: str = "default") -> None:
             return
     await hub.connect(websocket)
     try:
-        await run_adk_live_session(websocket, session_id=session_id, broadcast=hub.broadcast)
+        await run_adk_live_session(
+            websocket, session_id=session_id, broadcast=hub.broadcast, language=lang
+        )
     finally:
         await hub.disconnect(websocket)
 

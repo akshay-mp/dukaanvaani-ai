@@ -501,6 +501,7 @@ async def run_adk_live_session(
     websocket: Any,
     session_id: str,
     broadcast: EventBroadcaster,
+    language: str = "kn",
 ) -> None:
     """Manage a bidirectional WebSocket session with ADK runner.run_live() + fallback."""
     settings = get_settings()
@@ -594,10 +595,44 @@ async def run_adk_live_session(
             user_id="retailer",
             session_id=adk_session_id,
         )
+        lang_map = {
+            "kn": ["kn-IN", "en-IN"],
+            "hi": ["hi-IN", "en-IN"],
+            "en": ["en-IN"],
+        }
+        language_codes = lang_map.get((language or "kn").lower(), ["kn-IN", "en-IN"])
+        catalog_vocab = [c["name"] for c in get_catalog_summary()[:30]]
+        custom_vocab = list(
+            dict.fromkeys(
+                [
+                    "ತೆಂಗಿನಕಾಯಿ",
+                    "ಗೋಧಿ ಹಿಟ್ಟು",
+                    "ನಂದಿನಿ ತುಪ್ಪ",
+                    "ಮಸಾಲಾ ಬನ್",
+                    "ಸಕ್ಕರೆ",
+                    "ಶುಗರ್",
+                    "ಸನ್ ಫ್ಲವರ್ ಆಯಿಲ್",
+                    "ತೊಗರಿ ಬೇಳೆ",
+                    "ಬಾಸ್ಮತಿ ಅಕ್ಕಿ",
+                    "ಮೊಸರು",
+                    "ಬೆಲ್ಲ",
+                    "ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡು",
+                    "ಜೆಮಿನಿ ಬಿಲ್ ಮಾಡಿ",
+                    "Gemini bill madu",
+                    "Gemini do the billing",
+                    "Coconut",
+                    "Sugar",
+                    *catalog_vocab,
+                ]
+            )
+        )
         run_config = RunConfig(
             streaming_mode=StreamingMode.BIDI,
             response_modalities=[types.Modality.AUDIO],
-            input_audio_transcription=types.AudioTranscriptionConfig(),
+            input_audio_transcription=types.AudioTranscriptionConfig(
+                language_codes=language_codes,
+                custom_vocabulary=custom_vocab,
+            ),
             output_audio_transcription=types.AudioTranscriptionConfig(),
             context_window_compression=types.ContextWindowCompressionConfig(
                 sliding_window=types.SlidingWindow()
