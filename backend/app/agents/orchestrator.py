@@ -5,13 +5,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import struct
 import threading
 import time
+import uuid
 from datetime import date, timedelta
 from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger(__name__)
 
 from google import genai
 from google.adk.agents import Agent, LiveRequestQueue, RunConfig
@@ -574,7 +578,9 @@ async def run_adk_live_session(
         except Exception:
             pass
 
-    async def _run_model_stream(model_name: str) -> None:
+    async def _run_model_stream(model_name: str, is_reconnect: bool = False) -> float:
+        """Run one Vertex ADK live stream attempt and return how many seconds it stayed alive."""
+        attempt_started = time.monotonic()
         agent = build_orchestrator_agent(session_id, emit_sync, billing_gate=billing_gate)
         agent.model = model_name
         runner = Runner(
@@ -582,10 +588,11 @@ async def run_adk_live_session(
             agent=agent,
             session_service=session_service,
         )
+        adk_session_id = f"{session_id}_{uuid.uuid4().hex[:8]}"
         adk_session = await session_service.create_session(
             app_name="dukaanvaani_ai",
             user_id="retailer",
-            session_id=session_id,
+            session_id=adk_session_id,
         )
         run_config = RunConfig(
             streaming_mode=StreamingMode.BIDI,
@@ -596,14 +603,15 @@ async def run_adk_live_session(
                 sliding_window=types.SlidingWindow()
             ),
         )
-        await _send_ws(
-            {
-                "type": "session_status",
-                "status": "connected",
-                "model": model_name,
-                "max_seconds": settings.MAX_LIVE_SESSION_SECONDS,
-            }
-        )
+        if not is_reconnect:
+            await _send_ws(
+                {
+                    "type": "session_status",
+                    "status": "connected",
+                    "model": model_name,
+                    "max_seconds": settings.MAX_LIVE_SESSION_SECONDS,
+                }
+            )
 
         async for event in runner.run_live(
             user_id="retailer",
@@ -648,6 +656,7 @@ async def run_adk_live_session(
                         "is_partial": not in_finished,
                     }
                 )
+        return time.monotonic() - attempt_started
 
     async def _pump_client_messages() -> None:
         while True:
@@ -686,26 +695,61 @@ async def run_adk_live_session(
                 break
 
     async def _run_live_with_fallback() -> None:
-        try:
-            await _run_model_stream(settings.VERTEX_LIVE_MODEL)
-        except Exception as primary_exc:
+        current_model = settings.VERTEX_LIVE_MODEL
+        reconnects = 0
+        max_reconnects = 5
+        while time.monotonic() - session_started_at < settings.MAX_LIVE_SESSION_SECONDS:
+            attempt_started = time.monotonic()
             try:
-                await _send_ws(
-                    {
-                        "type": "session_status",
-                        "status": "fallback",
-                        "reason": f"Primary live model unavailable ({type(primary_exc).__name__}), switching to {settings.VERTEX_LIVE_FALLBACK_MODEL}.",
-                    }
+                elapsed = await _run_model_stream(current_model, is_reconnect=reconnects > 0)
+                if time.monotonic() - session_started_at >= settings.MAX_LIVE_SESSION_SECONDS:
+                    break
+                # Upstream closed cleanly mid-conversation -> seamlessly resume without dropping mic
+                reconnects += 1
+                if reconnects > max_reconnects:
+                    break
+                logger.warning(
+                    "Live model %s stream ended after %.1fs; reconnecting (%d/%d).",
+                    current_model,
+                    elapsed,
+                    reconnects,
+                    max_reconnects,
                 )
-                await _run_model_stream(settings.VERTEX_LIVE_FALLBACK_MODEL)
-            except Exception as fallback_exc:
-                await _send_ws(
-                    {
-                        "type": "session_status",
-                        "status": "offline_demo_ready",
-                        "reason": f"Live Vertex socket inactive ({type(fallback_exc).__name__}); REST & Demo Mode active.",
-                    }
+                await asyncio.sleep(0.4)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                lived = time.monotonic() - attempt_started
+                logger.warning(
+                    "Live model %s failed after %.1fs: %s: %s",
+                    current_model,
+                    lived,
+                    type(exc).__name__,
+                    exc,
                 )
+                reconnects += 1
+                if reconnects > max_reconnects:
+                    await _send_ws(
+                        {
+                            "type": "session_status",
+                            "status": "offline_demo_ready",
+                            "reason": f"Live Vertex socket interrupted ({type(exc).__name__}); click Start Mic to resume.",
+                        }
+                    )
+                    break
+                # If primary model failed quickly on connect, switch to fallback model;
+                # if it dropped after running for a while, reconnect the same primary model seamlessly.
+                if current_model == settings.VERTEX_LIVE_MODEL and lived < 5.0:
+                    current_model = settings.VERTEX_LIVE_FALLBACK_MODEL
+                    await _send_ws(
+                        {
+                            "type": "session_status",
+                            "status": "fallback",
+                            "model": current_model,
+                            "reason": f"Switching to {current_model} ({type(exc).__name__}).",
+                        }
+                    )
+                await asyncio.sleep(0.5)
 
     try:
         client_task = asyncio.create_task(_pump_client_messages())
