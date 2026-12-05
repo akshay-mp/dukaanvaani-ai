@@ -162,6 +162,12 @@ export default function App() {
     void refreshAll();
   }, [refreshAll]);
 
+  useEffect(() => {
+    if (!live.policyAlert) return;
+    const t = window.setTimeout(() => live.setPolicyAlert(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [live.policyAlert, live.setPolicyAlert]);
+
   const switchView = useCallback(
     (nextView: ActiveView) => {
       setActiveView(nextView);
