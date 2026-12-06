@@ -1,7 +1,6 @@
 # DukaanVaani AI
 
 **PS 2 — Voice-Driven Agentic Workflow Automation** | **Build with Google Gemini (Hack2skill × Google Cloud India)**  
-**Live Demo:** https://dukaanvaani-ai-1046882521095.asia-south1.run.app
 
 DukaanVaani AI is an ambient voice co-pilot for Indian neighbourhood retail stores. It turns a shopkeeper's natural speech, product photos, and customer WhatsApp replies into grounded inventory, expiry-clearance campaigns, and verified bills — without inventing products or letting an agent exceed store policy.
 
