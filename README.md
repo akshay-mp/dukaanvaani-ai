@@ -49,7 +49,7 @@ flowchart TD
 | **Fast extraction / transcription** | Vertex AI `gemini-3.5-flash` |
 | **Agent orchestration** | Google ADK `Runner.run_live()` with `LiveRequestQueue`, bidi streaming, audio transcriptions |
 | **Operational data** | Cloud Firestore (`inventory_batches`, `orders`, `customers`, `clearance_campaigns`, `audit_logs`, `whatsapp_messages`) |
-| **Object storage** | Google Cloud Storage bucket `dukaanvaani-intake-retail-voice-hackathon` |
+| **Object storage** | Google Cloud Storage bucket (`GCS_BUCKET_NAME`) |
 | **Prompt / response defense** | Google Cloud Model Armor template `dukaanvaani-guard` plus local fast-fail patterns |
 | **Business policy** | Deterministic Policy Gateway: 25% hard discount cap, role scopes, voice-approval requirement, bill-verification requirement, audit trail |
 | **Messaging** | Meta WhatsApp Cloud API adapter + built-in Simulator Mode and clickable `wa.me` share URLs |

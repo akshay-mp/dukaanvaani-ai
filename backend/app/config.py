@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     # Vertex AI / Google Cloud
     GOOGLE_GENAI_USE_VERTEXAI: bool = True
-    GOOGLE_CLOUD_PROJECT: str = "retail-voice-hackathon"
+    GOOGLE_CLOUD_PROJECT: str = "your-google-cloud-project"
     GOOGLE_CLOUD_LOCATION: str = "us-central1"
     VERTEX_LIVE_MODEL: str = "gemini-3.8-live"
     VERTEX_LIVE_FALLBACK_MODEL: str = "gemini-live-2.5-flash-native-audio"
@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     # Data, Storage & Governance
     FIRESTORE_DATABASE: str = "(default)"
-    GCS_BUCKET_NAME: str = "dukaanvaani-intake-retail-voice-hackathon"
+    GCS_BUCKET_NAME: str = "your-gcs-bucket-name"
     MODEL_ARMOR_ENABLED: bool = True
     MODEL_ARMOR_LOCATION: str = "us-central1"
     MODEL_ARMOR_TEMPLATE_ID: str = "dukaanvaani-guard"
